@@ -254,17 +254,10 @@ service cloud.firestore {
         allow read: if isMember(orgId) ||
           isBoundAgent(orgId, resource.data.agentId) ||
           isPlatformAdmin();
-        allow create: if canApproveRecovery(orgId) &&
-          request.resource.data.orgId == orgId &&
-          request.resource.data.status in ['pending_approval', 'approved'] &&
-          request.resource.data.approvedByUid == request.auth.uid;
-        allow update: if (canApproveRecovery(orgId) &&
-           request.resource.data.orgId == resource.data.orgId &&
-           request.resource.data.agentId == resource.data.agentId &&
-           request.resource.data.action == resource.data.action &&
-           request.resource.data.target == resource.data.target) ||
-          (isBoundAgent(orgId, resource.data.agentId) &&
-           resource.data.status == 'approved' &&
+        // Command creation is owned by the trusted transactional backend (/api/recovery/decide) via Admin SDK
+        allow create: if false;
+        allow update: if (isBoundAgent(orgId, resource.data.agentId) &&
+           resource.data.status in ['approved', 'executing'] &&
            request.resource.data.status in ['executing', 'completed', 'failed', 'expired'] &&
            request.resource.data.orgId == resource.data.orgId &&
            request.resource.data.agentId == resource.data.agentId &&
@@ -343,9 +336,17 @@ service cloud.firestore {
 
       match /ai_analyses/{analysisId} {
         allow read: if isMember(orgId) || isPlatformAdmin();
-        allow write: if isMember(orgId) &&
-          request.resource.data.orgId == orgId &&
-          !('apiKey' in request.resource.data);
+        allow write: if false;
+      }
+
+      match /processing_events/{eventId} {
+        allow read: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow write: if false;
+      }
+
+      match /dead_letters/{eventId} {
+        allow read: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow write: if false;
       }
 
       match /ai_settings/{settingId} {

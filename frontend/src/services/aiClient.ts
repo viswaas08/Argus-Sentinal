@@ -141,3 +141,21 @@ export async function analyzeIncidentWithAI(
     incident,
   });
 }
+
+export async function decideRecoveryPlan(
+  user: User,
+  orgId: string,
+  planId: string,
+  approve: boolean
+): Promise<{
+  plan: Record<string, unknown>;
+  command: Record<string, unknown> | null;
+  idempotent: boolean;
+  correlationId?: string;
+}> {
+  return postAI(user, '/api/recovery/decide', {
+    orgId,
+    planId,
+    approve,
+  });
+}

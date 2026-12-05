@@ -4,7 +4,7 @@ import { AlertTriangle, Bot, Check, Search, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTenant } from '../contexts/TenantContext';
 import { db, isFirebaseConfigured } from '../lib/firebase';
-import { analyzeIncidentWithAI, type IncidentAIAnalysis } from '../services/aiClient';
+import { analyzeIncidentWithAI, decideRecoveryPlan, type IncidentAIAnalysis } from '../services/aiClient';
 
 export function IncidentsPage() {
   const { user } = useAuth();
@@ -14,8 +14,10 @@ export function IncidentsPage() {
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [aiAnalyses, setAiAnalyses] = useState<Record<string, IncidentAIAnalysis>>({});
+  const [aiAnalyses, setAiAnalyses] = useState<Record<string, IncidentAIAnalysis & { analysisStatus?: string; model?: string; provider?: string }>>({});
+  const [verifications, setVerifications] = useState<Record<string, Record<string, unknown>>>({});
   const [aiBusyId, setAiBusyId] = useState<string | null>(null);
+  const [decisionBusyId, setDecisionBusyId] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -34,12 +36,38 @@ export function IncidentsPage() {
       query(collection(db, 'organizations', orgId, 'recovery_plans'), limit(50)),
       (s) => setPlans(s.docs.map((d) => ({ id: d.id, ...d.data() })))
     );
+    const u3 = onSnapshot(
+      query(collection(db, 'organizations', orgId, 'ai_analyses'), limit(50)),
+      (s) => {
+        const next: Record<string, IncidentAIAnalysis & { analysisStatus?: string; model?: string; provider?: string }> = {};
+        for (const d of s.docs) {
+          const data = d.data() as IncidentAIAnalysis & { incidentId?: string; analysisStatus?: string; model?: string; provider?: string };
+          next[data.incidentId || d.id] = data;
+        }
+        setAiAnalyses(next);
+      }
+    );
+    const u4 = onSnapshot(
+      query(collection(db, 'organizations', orgId, 'verification_results'), limit(50)),
+      (s) => {
+        const next: Record<string, Record<string, unknown>> = {};
+        for (const d of s.docs) {
+          const data = d.data() as Record<string, unknown>;
+          if (data.planId) next[String(data.planId)] = data;
+        }
+        setVerifications(next);
+      }
+    );
 
     registerListener(u1);
     registerListener(u2);
+    registerListener(u3);
+    registerListener(u4);
     return () => {
       u1();
       u2();
+      u3();
+      u4();
     };
   }, [activeWorkspace, registerListener]);
 
@@ -64,59 +92,29 @@ export function IncidentsPage() {
   };
 
   const handleDecision = async (plan: Record<string, unknown>, approve: boolean) => {
-    if (!activeWorkspace || !user || !db || !permissions.canApproveRecovery) return;
-    const orgId = activeWorkspace.org.id;
-    const now = new Date().toISOString();
+    if (!activeWorkspace || !user || !permissions.canApproveRecovery) return;
     const planId = String(plan.id);
-
-    await updateDoc(doc(db, 'organizations', orgId, 'recovery_plans', planId), {
-      status: approve ? 'approved' : 'rejected',
-      decidedByUid: user.uid,
-      decidedAt: now,
-    });
-
-    if (approve) {
-      const cmdId = `cmd_${Date.now()}`;
-      await setDoc(doc(db, 'organizations', orgId, 'remote_commands', cmdId), {
-        commandId: cmdId,
-        orgId,
-        agentId: plan.agentId,
-        planId,
-        action: plan.action,
-        target: plan.target,
-        status: 'approved',
-        approvedByUid: user.uid,
-        approvedAt: now,
-        expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-      });
+    if (decisionBusyId === planId) return;
+    setAiError(null);
+    setDecisionBusyId(planId);
+    try {
+      const res = await decideRecoveryPlan(user, activeWorkspace.org.id, planId, approve);
+      setPlans((prev) => prev.map((p) => (String(p.id) === planId ? { ...p, ...res.plan } : p)));
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : 'Transactional recovery decision failed');
+    } finally {
+      setDecisionBusyId(null);
     }
-
-    await setDoc(doc(collection(db, 'organizations', orgId, 'audit_logs')), {
-      orgId,
-      actorUid: user.uid,
-      actorRole: activeWorkspace.role,
-      action: approve ? 'recovery.approved' : 'recovery.rejected',
-      targetType: 'recovery_plan',
-      targetId: planId,
-      details: { action: plan.action, target: plan.target },
-      createdAt: now,
-    });
   };
 
   const handleAnalyzeWithAI = async (inc: Record<string, unknown>) => {
-    if (!user || !activeWorkspace || !db) return;
+    if (!user || !activeWorkspace) return;
     const incId = String(inc.id);
     setAiError(null);
     setAiBusyId(incId);
     try {
       const { analysis } = await analyzeIncidentWithAI(user, activeWorkspace.org.id, inc);
       setAiAnalyses((prev) => ({ ...prev, [incId]: analysis }));
-      await setDoc(doc(db, 'organizations', activeWorkspace.org.id, 'ai_analyses', incId), {
-        incidentId: incId,
-        orgId: activeWorkspace.org.id,
-        ...analysis,
-        analyzedAt: new Date().toISOString(),
-      });
     } catch (e) {
       setAiError(e instanceof Error ? e.message : 'AI incident analysis failed');
     } finally {
@@ -267,27 +265,36 @@ export function IncidentsPage() {
 
               {plan && (
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
-                  <div>
+                  <div className="space-y-1">
                     <span className="font-semibold text-cyan-300">
                       Proposed: {String(plan.action)}({String(plan.target)})
                     </span>
                     <p className="text-slate-400">
                       Status: {String(plan.status)} • Risk: {String(plan.risk)}
+                      {Boolean(plan.decidedByUid) && ` • Decided by ${String(plan.decidedByUid)}`}
                     </p>
+                    {verifications[String(plan.id)] && (
+                      <p className="text-emerald-300">
+                        Verification: {String(verifications[String(plan.id)].outcome)} (verified{' '}
+                        {String(verifications[String(plan.id)].verifiedAt || '')})
+                      </p>
+                    )}
                   </div>
                   {plan.status === 'pending_approval' && permissions.canApproveRecovery && (
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        disabled={decisionBusyId === String(plan.id)}
                         onClick={() => handleDecision(plan, true)}
-                        className="inline-flex items-center gap-1 rounded bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400"
+                        className="inline-flex items-center gap-1 rounded bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                       >
                         <Check className="h-3.5 w-3.5" /> Approve
                       </button>
                       <button
                         type="button"
+                        disabled={decisionBusyId === String(plan.id)}
                         onClick={() => handleDecision(plan, false)}
-                        className="inline-flex items-center gap-1 rounded border border-rose-500/40 px-3 py-1.5 text-rose-300 hover:bg-rose-500/10"
+                        className="inline-flex items-center gap-1 rounded border border-rose-500/40 px-3 py-1.5 text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"
                       >
                         <X className="h-3.5 w-3.5" /> Reject
                       </button>

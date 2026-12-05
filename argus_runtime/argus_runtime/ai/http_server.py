@@ -2,11 +2,21 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
+from argus_runtime.ai.pipeline import IntelligentOpsPipeline
 from argus_runtime.ai.service import AISettings, ArgusAIService
+from argus_runtime.auth.verifier import AuthenticationError, FirebaseAdminTokenVerifier, TokenVerifier
+from argus_runtime.ingestion.metric_event_handler import MetricEventHandler
+from argus_runtime.storage.firestore_repo import (
+    ConflictError,
+    FirebaseAdminFirestoreRepository,
+    FirestoreRepository,
+    NotFoundError,
+)
 
 
 def load_runtime_env() -> None:
@@ -21,15 +31,38 @@ def load_runtime_env() -> None:
         os.environ.setdefault(k.strip(), v.strip())
 
 
-def create_ai_http_handler(ai_service: ArgusAIService, allowed_origin: str = "*"):
+def create_ai_http_handler(
+    ai_service: ArgusAIService,
+    allowed_origin: str = "http://localhost:5173",
+    token_verifier: Optional[TokenVerifier] = None,
+    repo: Optional[FirestoreRepository] = None,
+    event_handler: Optional[MetricEventHandler] = None,
+):
+    verifier = token_verifier or FirebaseAdminTokenVerifier()
+    pipeline = IntelligentOpsPipeline(ai_service=ai_service)
+
+    def _get_repo() -> FirestoreRepository:
+        nonlocal repo
+        if repo is None:
+            repo = FirebaseAdminFirestoreRepository()
+        return repo
+
+    def _get_handler() -> MetricEventHandler:
+        nonlocal event_handler
+        if event_handler is None:
+            event_handler = MetricEventHandler(_get_repo(), pipeline)
+        return event_handler
+
     class AIHandler(BaseHTTPRequestHandler):
-        def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+        def _send_json(self, code: int, payload: Dict[str, Any], corr_id: str = "") -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Access-Control-Allow-Origin", allowed_origin)
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Correlation-Id")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            if corr_id:
+                self.send_header("X-Correlation-Id", corr_id)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -42,10 +75,40 @@ def create_ai_http_handler(ai_service: ArgusAIService, allowed_origin: str = "*"
             if length > 65536:
                 raise ValueError("Request payload exceeds 64KB limit")
             raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
-            return json.loads(raw)
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("Request body must be a JSON object")
+            return parsed
+
+        def _extract_bearer(self) -> str:
+            auth_header = self.headers.get("Authorization", "")
+            if not auth_header.startswith("Bearer "):
+                raise AuthenticationError("Bearer token required")
+            return auth_header[len("Bearer ") :].strip()
+
+        def _require_human_member(self, target_org_id: str) -> tuple[str, str]:
+            token = self._extract_bearer()
+            principal = verifier.verify_human_token(token)
+            if not target_org_id:
+                raise ValueError("orgId is required")
+            if principal.platform_admin:
+                return principal.uid, "owner"
+            member = _get_repo().get_member(target_org_id, principal.uid)
+            if not member or member.get("status") != "active":
+                raise PermissionError(f"User is not an active member of organization '{target_org_id}'")
+            return principal.uid, str(member.get("role", "viewer"))
 
         def do_GET(self) -> None:
+            if self.path == "/healthz":
+                self._send_json(200, {"ok": True, "service": "argus-ai-runtime"})
+                return
             if self.path == "/api/ai/settings":
+                try:
+                    token = self._extract_bearer()
+                    verifier.verify_human_token(token)
+                except AuthenticationError as exc:
+                    self._send_json(401, {"error": str(exc)})
+                    return
                 avail = ai_service.check_connectivity()
                 self._send_json(
                     200,
@@ -59,68 +122,123 @@ def create_ai_http_handler(ai_service: ArgusAIService, allowed_origin: str = "*"
             self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:
-            auth_header = self.headers.get("Authorization", "")
-            if not auth_header.startswith("Bearer ") or len(auth_header) < 16:
-                self._send_json(401, {"error": "Authenticated Firebase Bearer token required"})
-                return
-
+            corr = self.headers.get("X-Correlation-Id") or f"http-{uuid.uuid4().hex[:10]}"
             try:
                 body = self._read_body()
-                actor_uid = str(body.get("actorUid", ""))
-                actor_org_id = str(body.get("actorOrgId", ""))
+
+                # Trusted service-to-service Firestore event ingress
+                if self.path == "/internal/events/metric-created":
+                    token = self._extract_bearer()
+                    verifier.verify_service_oidc_token(token)
+                    org_id = str(body.get("orgId", ""))
+                    metric_id = str(body.get("metricId", ""))
+                    event_id = str(body.get("eventId", ""))
+                    payload = body.get("payload") or {}
+                    res = _get_handler().handle_metric_event(
+                        org_id=org_id,
+                        metric_id=metric_id,
+                        payload=payload,
+                        event_id=event_id,
+                        correlation_id=corr,
+                    )
+                    self._send_json(200, res, corr_id=corr)
+                    return
+
                 target_org_id = str(body.get("orgId", ""))
+                actor_uid, actor_role = self._require_human_member(target_org_id)
 
                 if self.path == "/api/ai/chat":
                     res = ai_service.chat(
                         actor_uid=actor_uid,
-                        actor_org_id=actor_org_id,
+                        actor_org_id=target_org_id,
                         target_org_id=target_org_id,
                         prompt=str(body.get("prompt", "")),
                         context=body.get("context") or {},
                         history=body.get("history") or [],
                         device_org_id=body.get("deviceOrgId"),
                     )
-                    self._send_json(200, res.model_dump())
+                    self._send_json(200, res.model_dump(), corr_id=corr)
                     return
 
                 if self.path == "/api/ai/incident":
+                    incident = body.get("incident") or {}
                     out, cached = ai_service.analyze_incident(
                         actor_uid=actor_uid,
-                        actor_org_id=actor_org_id,
+                        actor_org_id=target_org_id,
                         target_org_id=target_org_id,
-                        incident=body.get("incident") or {},
+                        incident=incident,
                         device_org_id=body.get("deviceOrgId"),
                     )
-                    self._send_json(200, {"analysis": out.model_dump(), "cached": cached})
+                    self._send_json(200, {"analysis": out.model_dump(), "cached": cached, "correlationId": corr}, corr_id=corr)
                     return
 
                 if self.path == "/api/ai/diagnostics":
                     out = ai_service.analyze_diagnostics(
                         actor_uid=actor_uid,
-                        actor_org_id=actor_org_id,
+                        actor_org_id=target_org_id,
                         target_org_id=target_org_id,
                         diagnostics_context=body.get("diagnostics") or {},
                     )
-                    self._send_json(200, out.model_dump())
+                    self._send_json(200, out.model_dump(), corr_id=corr)
                     return
 
                 if self.path == "/api/ai/settings":
-                    if body.get("role") not in {"owner", "admin"}:
+                    if actor_role not in {"owner", "admin"}:
                         raise PermissionError("Only workspace owner or admin may update AI settings")
                     ai_service.settings = AISettings.model_validate(body.get("settings") or {})
-                    self._send_json(200, {"settings": ai_service.settings.model_dump()})
+                    self._send_json(200, {"settings": ai_service.settings.model_dump()}, corr_id=corr)
                     return
 
                 if self.path == "/api/ai/test":
                     avail = ai_service.check_connectivity()
-                    self._send_json(200, avail.model_dump())
+                    self._send_json(200, avail.model_dump(), corr_id=corr)
                     return
 
-                self._send_json(404, {"error": "Not found"})
+                if self.path == "/api/recovery/decide":
+                    plan_id = str(body.get("planId", ""))
+                    approve = bool(body.get("approve", False))
+                    if not plan_id:
+                        raise ValueError("planId is required")
+                    result = _get_repo().decide_recovery_plan(
+                        org_id=target_org_id,
+                        plan_id=plan_id,
+                        approve=approve,
+                        actor_uid=actor_uid,
+                        actor_role=actor_role,
+                        correlation_id=corr,
+                    )
+                    self._send_json(200, {**result, "correlationId": corr}, corr_id=corr)
+                    return
+
+                if self.path == "/api/recovery/verify":
+                    res = _get_handler().verify_command_execution(
+                        org_id=target_org_id,
+                        agent_id=str(body.get("agentId", "")),
+                        plan_id=str(body.get("planId", "")),
+                        incident_id=str(body.get("incidentId", "")),
+                        command_id=str(body.get("commandId", "")),
+                        target=str(body.get("target", "")),
+                        executed_at_iso=str(body.get("executedAt", "")),
+                        before_telemetry=body.get("beforeTelemetry") or {},
+                        timed_out=bool(body.get("timedOut", False)),
+                        correlation_id=corr,
+                    )
+                    self._send_json(200, {**res, "correlationId": corr}, corr_id=corr)
+                    return
+
+                self._send_json(404, {"error": "Not found"}, corr_id=corr)
+            except AuthenticationError as exc:
+                self._send_json(401, {"error": str(exc), "correlationId": corr}, corr_id=corr)
             except PermissionError as exc:
-                self._send_json(403, {"error": str(exc)})
-            except Exception as exc:
-                self._send_json(400, {"error": str(exc)})
+                self._send_json(403, {"error": str(exc), "correlationId": corr}, corr_id=corr)
+            except NotFoundError as exc:
+                self._send_json(404, {"error": str(exc), "correlationId": corr}, corr_id=corr)
+            except ConflictError as exc:
+                self._send_json(409, {"error": str(exc), "correlationId": corr}, corr_id=corr)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "correlationId": corr}, corr_id=corr)
+            except Exception:
+                self._send_json(500, {"error": "Internal AI runtime error", "correlationId": corr}, corr_id=corr)
 
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -131,6 +249,7 @@ def create_ai_http_handler(ai_service: ArgusAIService, allowed_origin: str = "*"
 def run_ai_server(host: str = "127.0.0.1", port: int = 8787) -> None:
     load_runtime_env()
     svc = ArgusAIService()
-    handler = create_ai_http_handler(svc, allowed_origin=os.environ.get("ARGUS_CORS_ORIGIN", "*"))
+    allowed_origin = os.environ.get("ARGUS_CORS_ORIGIN", "http://localhost:5173")
+    handler = create_ai_http_handler(svc, allowed_origin=allowed_origin)
     server = ThreadingHTTPServer((host, port), handler)
     server.serve_forever()

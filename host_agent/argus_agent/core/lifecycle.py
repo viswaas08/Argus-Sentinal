@@ -132,6 +132,13 @@ def run_agent_loop(
 
                 if now - last_cmd >= cfg.command_poll_interval_s:
                     for cmd in fs_client.poll_approved_commands(cfg.org_id, cfg.agent_id):
+                        cmd_id = cmd.get("id")
+                        if cmd_id:
+                            fs_client.set_document(
+                                f"organizations/{cfg.org_id}/remote_commands/{cmd_id}",
+                                {"status": "executing", "claimedAt": datetime.now(timezone.utc).isoformat()},
+                                update_mask=["status", "claimedAt"],
+                            )
                         outcome = execute_approved_command(
                             cmd,
                             cfg.agent_id,
@@ -140,11 +147,37 @@ def run_agent_loop(
                             queue,
                             cfg.http_endpoints,
                         )
-                        if cmd.get("id"):
+                        done_ts = datetime.now(timezone.utc).isoformat()
+                        if cmd_id:
                             fs_client.set_document(
-                                f"organizations/{cfg.org_id}/remote_commands/{cmd['id']}",
-                                {"status": outcome["status"], "executionResult": outcome},
+                                f"organizations/{cfg.org_id}/remote_commands/{cmd_id}",
+                                {
+                                    "status": outcome["status"],
+                                    "executionResult": outcome,
+                                    "completedAt": done_ts,
+                                },
+                                update_mask=["status", "executionResult", "completedAt"],
                             )
+                        # Immediately collect and upload fresh post-execution telemetry for VerificationAgent
+                        sys_name = platform.system()
+                        fresh_services = (
+                            collect_windows_services(cfg.allowed_services or None)
+                            if sys_name == "Windows"
+                            else collect_systemd_services(cfg.allowed_services or None)
+                            if sys_name == "Linux"
+                            else []
+                        )
+                        fresh_metric = {
+                            "agentId": cfg.agent_id,
+                            "orgId": cfg.org_id,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "afterCommandId": cmd_id or "",
+                            **collector.collect_cpu_memory(),
+                            "services": fresh_services,
+                            "applications": check_http_endpoints(cfg.http_endpoints),
+                            "databases": check_databases(cfg.database_monitors),
+                        }
+                        fs_client.upload_metric(cfg.org_id, f"postcmd_{cmd_id or int(time.time())}", fresh_metric)
                     last_cmd = now
             except Exception as exc:
                 logger.warning("Sync deferred (offline or auth refresh needed): %s", exc)
