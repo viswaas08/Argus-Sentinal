@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { collection, doc, limit, onSnapshot, orderBy, query, setDoc, updateDoc } from 'firebase/firestore';
-import { AlertTriangle, Check, Search, X } from 'lucide-react';
+import { AlertTriangle, Bot, Check, Search, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTenant } from '../contexts/TenantContext';
 import { db, isFirebaseConfigured } from '../lib/firebase';
+import { analyzeIncidentWithAI, type IncidentAIAnalysis } from '../services/aiClient';
 
 export function IncidentsPage() {
   const { user } = useAuth();
@@ -13,6 +14,9 @@ export function IncidentsPage() {
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [aiAnalyses, setAiAnalyses] = useState<Record<string, IncidentAIAnalysis>>({});
+  const [aiBusyId, setAiBusyId] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!activeWorkspace || !isFirebaseConfigured || !db) return;
@@ -97,6 +101,27 @@ export function IncidentsPage() {
       details: { action: plan.action, target: plan.target },
       createdAt: now,
     });
+  };
+
+  const handleAnalyzeWithAI = async (inc: Record<string, unknown>) => {
+    if (!user || !activeWorkspace || !db) return;
+    const incId = String(inc.id);
+    setAiError(null);
+    setAiBusyId(incId);
+    try {
+      const { analysis } = await analyzeIncidentWithAI(user, activeWorkspace.org.id, inc);
+      setAiAnalyses((prev) => ({ ...prev, [incId]: analysis }));
+      await setDoc(doc(db, 'organizations', activeWorkspace.org.id, 'ai_analyses', incId), {
+        incidentId: incId,
+        orgId: activeWorkspace.org.id,
+        ...analysis,
+        analyzedAt: new Date().toISOString(),
+      });
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : 'AI incident analysis failed');
+    } finally {
+      setAiBusyId(null);
+    }
   };
 
   const filtered = incidents.filter((inc) => {
@@ -188,8 +213,53 @@ export function IncidentsPage() {
                       Resolve
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={aiBusyId === String(inc.id)}
+                    onClick={() => handleAnalyzeWithAI(inc)}
+                    className="inline-flex items-center gap-1 rounded border border-cyan-500/40 px-2 py-1 text-xs text-cyan-300 hover:bg-cyan-500/10 disabled:opacity-50"
+                  >
+                    <Bot className="h-3 w-3" />
+                    {aiBusyId === String(inc.id) ? 'Analyzing...' : 'Analyze with AI'}
+                  </button>
                 </div>
               </div>
+
+              {aiError && (
+                <p className="mt-2 text-xs text-rose-300">{aiError}</p>
+              )}
+
+              {aiAnalyses[String(inc.id)] && (
+                <div className="mt-3 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between font-semibold text-cyan-300">
+                    <span>AI Incident Intelligence (Advisory)</span>
+                    <span>
+                      Confidence: {Math.round(aiAnalyses[String(inc.id)].confidence_level * 100)}%
+                    </span>
+                  </div>
+                  <p className="text-slate-200">{aiAnalyses[String(inc.id)].incident_summary}</p>
+                  <p className="text-slate-300">
+                    <strong>Probable Root Cause:</strong>{' '}
+                    {aiAnalyses[String(inc.id)].probable_root_cause}
+                  </p>
+                  {aiAnalyses[String(inc.id)].confirmed_facts.length > 0 && (
+                    <p className="text-emerald-300">
+                      <strong>Confirmed Facts:</strong>{' '}
+                      {aiAnalyses[String(inc.id)].confirmed_facts.join('; ')}
+                    </p>
+                  )}
+                  {aiAnalyses[String(inc.id)].ai_hypotheses.length > 0 && (
+                    <p className="text-amber-300">
+                      <strong>AI Hypotheses:</strong>{' '}
+                      {aiAnalyses[String(inc.id)].ai_hypotheses.join('; ')}
+                    </p>
+                  )}
+                  <p className="text-slate-300">
+                    <strong>Recommended Remediation:</strong>{' '}
+                    {aiAnalyses[String(inc.id)].recommended_remediation}
+                  </p>
+                </div>
+              )}
 
               <p className="mt-2 text-xs text-slate-300">
                 {String(inc.rootCauseSummary || inc.priorityReason || 'Investigating evidence...')}

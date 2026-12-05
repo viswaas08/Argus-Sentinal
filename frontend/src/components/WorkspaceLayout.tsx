@@ -30,6 +30,8 @@ const navItems = [
   { to: '/app/integrations', label: 'Integrations', icon: Plug },
   { to: '/app/incidents', label: 'Incidents', icon: AlertTriangle },
   { to: '/app/ai-ops', label: 'AI Operations', icon: Bot },
+  { to: '/app/assistant', label: 'AI Assistant', icon: Bot },
+  { to: '/app/ai-settings', label: 'AI Settings', icon: Terminal },
   { to: '/app/recovery', label: 'Recovery Center', icon: CheckCircle2 },
   { to: '/app/finops', label: 'Cost Optimization', icon: Coins },
   { to: '/app/team', label: 'Workspace & Team', icon: Users },

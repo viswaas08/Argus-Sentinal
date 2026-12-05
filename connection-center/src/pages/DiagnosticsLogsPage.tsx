@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Download, Trash2, Copy, Check, Search } from 'lucide-react';
+import { RefreshCw, Download, Trash2, Copy, Check, Search, Bot } from 'lucide-react';
 import {
   clearLogs,
   exportLogs,
@@ -25,6 +25,36 @@ export function DiagnosticsLogsPage({ serviceStatus }: { serviceStatus: ServiceS
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [aiAdvice, setAiAdvice] = useState<{ summary: string; steps: string[] } | null>(null);
+
+  const analyzeDiagnosticWithAI = async (entry: LogEntry) => {
+    setErr(null);
+    try {
+      const runtimeUrl = (import.meta.env.VITE_ARGUS_AI_RUNTIME_URL || 'http://127.0.0.1:8787').replace(/\/$/, '');
+      const resp = await fetch(`${runtimeUrl}/api/ai/diagnostics`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer desktop-local-session' },
+        body: JSON.stringify({
+          actorUid: 'desktop-operator',
+          actorOrgId: 'local-diagnostics',
+          orgId: 'local-diagnostics',
+          diagnostics: {
+            component: entry.component,
+            action: entry.action,
+            level: entry.level,
+            errorCode: entry.errorCode,
+            message: entry.message,
+            serviceStatus,
+          },
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'AI runtime unavailable');
+      setAiAdvice({ summary: data.summary, steps: data.troubleshooting_steps || [] });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Adaption AI runtime is unavailable');
+    }
+  };
 
   const loadAll = useCallback(async () => {
     setErr(null);
@@ -148,6 +178,20 @@ export function DiagnosticsLogsPage({ serviceStatus }: { serviceStatus: ServiceS
         </div>
       )}
 
+      {aiAdvice && (
+        <div className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-4 text-xs space-y-1.5">
+          <p className="font-semibold text-cyan-300">AI Diagnostic Analysis (Advisory)</p>
+          <p className="text-slate-200">{aiAdvice.summary}</p>
+          {aiAdvice.steps.length > 0 && (
+            <ul className="list-disc pl-4 text-slate-300">
+              {aiAdvice.steps.map((s, i) => (
+                <li key={i}>{s}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* Controls */}
       <div className="grid gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:grid-cols-4">
         <label className="flex items-center gap-2 text-xs">
@@ -255,7 +299,7 @@ export function DiagnosticsLogsPage({ serviceStatus }: { serviceStatus: ServiceS
                   {entry.correlationId}
                 </td>
                 <td className="px-3 py-2 text-slate-200">{entry.message}</td>
-                <td className="px-3 py-2">
+                <td className="px-3 py-2 flex items-center gap-1">
                   <button
                     type="button"
                     aria-label="Copy log entry"
@@ -268,6 +312,16 @@ export function DiagnosticsLogsPage({ serviceStatus }: { serviceStatus: ServiceS
                       <Copy className="h-3.5 w-3.5" />
                     )}
                   </button>
+                  {entry.level === 'ERROR' && (
+                    <button
+                      type="button"
+                      aria-label="Analyze with AI"
+                      onClick={() => analyzeDiagnosticWithAI(entry)}
+                      className="inline-flex items-center gap-1 rounded border border-cyan-500/40 px-1.5 py-0.5 text-[11px] text-cyan-300 hover:bg-cyan-500/10"
+                    >
+                      <Bot className="h-3 w-3" /> Analyze
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

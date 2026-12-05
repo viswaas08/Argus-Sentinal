@@ -286,29 +286,49 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
         })?;
 
         let result_json = std::env::temp_dir().join(format!("argus-install-{}.json", corr_id));
-        let ps_args = format!(
-            "$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{}\" -LocalBinaryPath \"{}\" -CorrelationId \"{}\" -ResultJsonPath \"{}\"'; exit $p.ExitCode",
+        let ps_script_args = format!(
+            "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -LocalBinaryPath \"{}\" -CorrelationId \"{}\" -ResultJsonPath \"{}\"",
             script.display(),
             binary.display(),
             corr_id,
             result_json.display()
         );
+        let ps_wrapper = format!(
+            "$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); \
+            if ($isAdmin) {{ \
+              & powershell.exe {0}; exit $LASTEXITCODE \
+            }} else {{ \
+              try {{ \
+                $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '{1}'; \
+                exit $p.ExitCode \
+              }} catch {{ \
+                if ($_.Exception.Message -match 'canceled|1223') {{ exit 1223 }} \
+                Write-Error $_.Exception.Message; exit 1 \
+              }} \
+            }}",
+            ps_script_args,
+            ps_script_args.replace('\'', "''")
+        );
         let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &ps_args])
+            .args(["-NoProfile", "-Command", &ps_wrapper])
             .output()
             .map_err(|e| {
                 serde_json::json!({
+                    "correlationId": corr_id,
                     "failedStage": "elevation_launch",
-                    "message": format!("Failed to launch elevated PowerShell: {}", e),
+                    "message": format!("Failed to launch PowerShell: {}", e),
                     "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
-                    "correctiveAction": "Accept the UAC prompt to authorize service installation."
+                    "correctiveAction": "Ensure Windows PowerShell is available and retry."
                 })
                 .to_string()
             })?;
 
-        let structured = std::fs::read_to_string(&result_json).ok();
+        let structured = std::fs::read_to_string(&result_json)
+            .ok()
+            .map(|s| s.trim_start_matches('\u{feff}').to_string());
         let _ = std::fs::remove_file(&result_json);
 
+        let exit_code = output.status.code();
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
             let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -319,21 +339,35 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
                 "install_host_service_failed",
                 &corr_id,
                 "failed",
-                &format!("Installer exited with {:?}: {}", output.status.code(), stderr),
-                output.status.code().map(|c| c.to_string()).as_deref(),
+                &format!("Installer exited with {:?}: {}", exit_code, stderr),
+                exit_code.map(|c| c.to_string()).as_deref(),
             );
             if let Some(raw) = structured {
                 return Err(raw);
             }
+            if exit_code == Some(1223) {
+                return Err(serde_json::json!({
+                    "correlationId": corr_id,
+                    "failedStage": "uac_elevation",
+                    "windowsErrorCode": "1223",
+                    "powershellExitCode": 1223,
+                    "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
+                    "message": "Administrator UAC prompt was cancelled by the user.",
+                    "correctiveAction": "Click Retry Installation and accept the Windows Administrator UAC prompt."
+                })
+                .to_string());
+            }
             return Err(serde_json::json!({
-                "failedStage": "elevated_powershell",
-                "powershellExitCode": output.status.code(),
+                "correlationId": corr_id,
+                "failedStage": "powershell_execution",
+                "windowsErrorCode": exit_code.map(|c| c.to_string()).unwrap_or_else(|| "1".to_string()),
+                "powershellExitCode": exit_code,
                 "stdout": stdout,
                 "stderr": stderr,
                 "expectedPath": r"C:\Program Files\ArgusSentinel\argus-agent.exe",
                 "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
-                "message": "Elevated service installation failed or UAC was cancelled.",
-                "correctiveAction": "Click Retry Installation and accept the Windows Administrator UAC prompt."
+                "message": format!("Installer failed with exit code {:?}", exit_code),
+                "correctiveAction": "Inspect installer.log for detailed stage failure and retry."
             })
             .to_string());
         }
@@ -341,12 +375,31 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
         let svc = check_host_service();
         if !svc.installed || !svc.running || !svc.healthy {
             return Err(serde_json::json!({
+                "correlationId": corr_id,
                 "failedStage": "verify_service_running",
                 "serviceRegistered": svc.installed,
                 "serviceRunning": svc.running,
                 "message": svc.message,
                 "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
                 "correctiveAction": "Check C:\\ProgramData\\ArgusSentinel\\logs\\installer.log and retry."
+            })
+            .to_string());
+        }
+
+        // Verify IPC availability after service startup
+        let ipc_check = invoke_host_ipc(IpcRequest {
+            operation: "get_service_status".to_string(),
+            params: serde_json::json!({}),
+        });
+        if let Err(ipc_err) = ipc_check {
+            return Err(serde_json::json!({
+                "correlationId": corr_id,
+                "failedStage": "ipc_verification",
+                "serviceRegistered": true,
+                "serviceRunning": true,
+                "message": format!("Service is running but IPC is unavailable: {}", ipc_err),
+                "logFile": logging::default_log_dir().join("ipc.log").to_string_lossy(),
+                "correctiveAction": "Wait a few seconds for Named Pipe initialization and click Retry Installation."
             })
             .to_string());
         }

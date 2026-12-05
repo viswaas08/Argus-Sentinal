@@ -92,17 +92,33 @@ def cli_main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.service_run and platform.system() == "Windows":
+        from argus_agent.core.logging_system import StructuredLogger
+
+        slog = StructuredLogger()
         try:
             import servicemanager
             from argus_agent.windows.win_service_host import ArgusWindowsService, HAS_PYWIN32
 
-            if HAS_PYWIN32 and len(sys.argv) > 1:
+            if HAS_PYWIN32:
+                slog.log("host-agent", "INFO", "windows-service", "scm_dispatch", "Connecting to Windows SCM")
                 servicemanager.Initialize()
                 servicemanager.PrepareToHostSingle(ArgusWindowsService)
                 servicemanager.StartServiceCtrlDispatcher()
                 return 0
-        except Exception:
-            pass
+        except Exception as exc:
+            err_str = str(exc)
+            # 1063 = ERROR_FAILED_SERVICE_CONTROLLER_CONNECT (invoked from interactive console, not SCM)
+            if "1063" not in err_str:
+                slog.log(
+                    "host-agent",
+                    "ERROR",
+                    "windows-service",
+                    "scm_dispatch",
+                    f"Windows SCM dispatch failed: {err_str}",
+                    status="failed",
+                )
+                return 1
+            slog.log("host-agent", "INFO", "windows-service", "scm_fallback", "Running in console mode (non-SCM)")
 
     run_main_loop()
     return 0

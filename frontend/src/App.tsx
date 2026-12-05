@@ -15,6 +15,8 @@ import { TeamPage } from './pages/TeamPage';
 import { FinOpsPage } from './pages/FinOpsPage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { AiAssistantPage } from './pages/AiAssistantPage';
+import { AiSettingsPage } from './pages/AiSettingsPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -49,6 +51,8 @@ export function App() {
               <Route index element={<OverviewPage />} />
               <Route path="monitoring" element={<MonitoringPage />} />
               <Route path="ai-ops" element={<AiOperationsPage />} />
+              <Route path="assistant" element={<AiAssistantPage />} />
+              <Route path="ai-settings" element={<AiSettingsPage />} />
               <Route path="incidents" element={<IncidentsPage />} />
               <Route path="agents" element={<AgentsPage />} />
               <Route path="integrations" element={<IntegrationsPage />} />

@@ -322,6 +322,19 @@ service cloud.firestore {
           isPlatformAdmin();
         allow update, delete: if false;
       }
+
+      match /ai_analyses/{analysisId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isMember(orgId) &&
+          request.resource.data.orgId == orgId &&
+          !('apiKey' in request.resource.data);
+      }
+
+      match /ai_settings/{settingId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) &&
+          !('apiKey' in request.resource.data);
+      }
     }
   }
 }

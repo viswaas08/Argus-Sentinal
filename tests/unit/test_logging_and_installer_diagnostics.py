@@ -72,7 +72,7 @@ def test_windows_installer_and_tauri_diagnostics_cover_all_failure_stages():
         "register_service",
         "start_service",
         "ResultJsonPath",
-        "sc.exe qc ArgusHostAgent",
+        "qc ArgusHostAgent",
         "NT AUTHORITY\\LocalService:(OI)(CI)F",
     ]:
         assert required in ps1
@@ -82,6 +82,10 @@ def test_windows_installer_and_tauri_diagnostics_cover_all_failure_stages():
         "MISSING_INSTALLER_SCRIPT",
         "MISSING_AGENT_BINARY",
         "verify_service_running",
+        "ipc_verification",
+        "uac_elevation",
+        "powershell_execution",
+        "trim_start_matches('\\u{feff}')",
         "get_log_config",
         "set_log_config",
         "read_logs",
@@ -89,3 +93,14 @@ def test_windows_installer_and_tauri_diagnostics_cover_all_failure_stages():
         "clear_logs",
     ]:
         assert fn_name in lib_rs
+
+
+def test_install_ps1_fixes_1639_quoting_and_utf8_bom():
+    ps1 = (ROOT / "installers" / "windows" / "install-argus.ps1").read_text(encoding="utf-8")
+    assert "Invoke-ScCommand" in ps1
+    assert 'Start-Process -FilePath "sc.exe"' in ps1
+    assert "--service-run" in ps1
+    assert "UTF8Encoding]::new($false)" in ps1
+    assert "config ArgusHostAgent" in ps1
+    assert "create ArgusHostAgent" in ps1
+    assert "sc.exe qc ArgusHostAgent" in ps1 or 'ArgumentLine "qc ArgusHostAgent"' in ps1

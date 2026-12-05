@@ -1,6 +1,6 @@
 [package]
 name = "argus-connection-center"
-version = "1.0.2"
+version = "1.0.3"
 description = "Argus Sentinel Connection Center Desktop Console"
 authors = ["Argus Sentinel"]
 edition = "2021"

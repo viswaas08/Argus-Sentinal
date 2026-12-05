@@ -12,6 +12,7 @@ def test_no_gemini_keys_or_admin_sdk_in_frontend_or_agents():
             if path.is_file() and path.suffix in {".ts", ".tsx", ".py", ".ps1", ".sh", ".iss", ".rs"}:
                 content = path.read_text(encoding="utf-8", errors="ignore")
                 assert "GEMINI_API_KEY" not in content, f"GEMINI_API_KEY found in {path}"
+                assert "ADAPTION_API_KEY" not in content, f"ADAPTION_API_KEY found in {path}"
                 assert "firebase_admin" not in content, f"firebase_admin found in {path}"
 
 
