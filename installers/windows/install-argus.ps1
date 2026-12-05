@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
   Installs and verifies the Argus Sentinel Host Service (ArgusHostAgent) on Windows 10/11/Server.
+  Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 #>
 [CmdletBinding()]
 param(
@@ -38,7 +39,10 @@ function Write-ArgusLog {
   )
   try {
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-    $safeMsg = $Message -replace "(SNT1\.[A-Za-z0-9]+)", "SNT1.[REDACTED]" -replace "(Bearer\s+\S+)", "Bearer [REDACTED]"
+    $safeMsg = $Message `
+      -replace "(SNT1\.[A-Za-z0-9]+)", "SNT1.[REDACTED]" `
+      -replace "(Bearer\s+\S+)", "Bearer [REDACTED]" `
+      -replace "(-EnrollmentCode\s+\S+)", "-EnrollmentCode [REDACTED]"
     $entry = @{
       timestamp     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
       level         = $Level
@@ -59,25 +63,42 @@ function Write-ArgusLog {
   }
 }
 
+function Build-ScCreateArgumentLine {
+  param(
+    [Parameter(Mandatory = $true)][string]$Action,
+    [Parameter(Mandatory = $true)][string]$ServiceName,
+    [Parameter(Mandatory = $true)][string]$BinaryPath
+  )
+  # sc.exe requires: binPath= "\"C:\Program Files\...\argus-agent.exe\" --service-run"
+  $binPathValue = "`"\`"$BinaryPath\`" --service-run`""
+  return "$Action $ServiceName binPath= $binPathValue start= auto obj= `"NT AUTHORITY\LocalService`" DisplayName= `"Argus Sentinel Host Agent`""
+}
+
 function Invoke-ScCommand {
   param(
     [Parameter(Mandatory = $true)]
     [string]$ArgumentLine
   )
-  $outTmp = [System.IO.Path]::GetTempFileName()
-  $errTmp = [System.IO.Path]::GetTempFileName()
-  try {
-    $proc = Start-Process -FilePath "sc.exe" -ArgumentList $ArgumentLine -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outTmp -RedirectStandardError $errTmp
-    $stdout = if (Test-Path $outTmp) { [System.IO.File]::ReadAllText($outTmp) } else { "" }
-    $stderr = if (Test-Path $errTmp) { [System.IO.File]::ReadAllText($errTmp) } else { "" }
-    return @{
-      ExitCode = $proc.ExitCode
-      Stdout   = $stdout.Trim()
-      Stderr   = $stderr.Trim()
-      Command  = "sc.exe $ArgumentLine"
-    }
-  } finally {
-    Remove-Item -Force $outTmp, $errTmp -ErrorAction SilentlyContinue
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = "sc.exe"
+  $psi.Arguments = $ArgumentLine
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  [void]$proc.Start()
+  $stdout = $proc.StandardOutput.ReadToEnd()
+  $stderr = $proc.StandardError.ReadToEnd()
+  $proc.WaitForExit()
+
+  return @{
+    ExitCode = $proc.ExitCode
+    Stdout   = if ($stdout) { $stdout.Trim() } else { "" }
+    Stderr   = if ($stderr) { $stderr.Trim() } else { "" }
+    Command  = "sc.exe $ArgumentLine"
   }
 }
 
@@ -116,7 +137,8 @@ function Write-ResultAndExit {
     } catch {}
   }
   if (-not $Success) {
-    Write-Error $Message
+    # Write to stderr without throwing a terminating PowerShell error so $ExitCode is preserved
+    [Console]::Error.WriteLine($Message)
   }
   exit $ExitCode
 }
@@ -190,27 +212,20 @@ try {
   Write-ArgusLog -Level "INFO" -Action "copy_binary" -Status "ok" -Message "Installed $exePath ($installedVer)"
 
   $currentStage = "register_service"
-  # Pass exact Win32 CreateProcess command line so sc.exe receives quoted executable path + --service-run
-  $binPathEscaped = "`"\`"$exePath\`" --service-run`""
   $existingSvc = Get-Service -Name "ArgusHostAgent" -ErrorAction SilentlyContinue
-  if (-not $existingSvc) {
-    $createArgs = "create ArgusHostAgent binPath= $binPathEscaped start= auto obj= `"NT AUTHORITY\LocalService`" DisplayName= `"Argus Sentinel Host Agent`""
-    Write-ArgusLog -Level "DEBUG" -Action "register_service" -Status "running" -Message "Executing: sc.exe $createArgs"
-    $res = Invoke-ScCommand -ArgumentLine $createArgs
-  } else {
-    $configArgs = "config ArgusHostAgent binPath= $binPathEscaped start= auto obj= `"NT AUTHORITY\LocalService`" DisplayName= `"Argus Sentinel Host Agent`""
-    Write-ArgusLog -Level "DEBUG" -Action "register_service" -Status "running" -Message "Updating existing service: sc.exe $configArgs"
-    $res = Invoke-ScCommand -ArgumentLine $configArgs
-  }
+  $scAction = if (-not $existingSvc) { "create" } else { "config" }
+  $scArgs = Build-ScCreateArgumentLine -Action $scAction -ServiceName "ArgusHostAgent" -BinaryPath $exePath
+  Write-ArgusLog -Level "DEBUG" -Action "register_service" -Status "running" -Message "Executing: sc.exe $scArgs"
+  $res = Invoke-ScCommand -ArgumentLine $scArgs
 
   $lastStdout = $res.Stdout
   $lastStderr = $res.Stderr
   $lastExitCode = $res.ExitCode
   if ($res.ExitCode -ne 0) {
-    throw "sc.exe $($res.Command) failed ($($res.ExitCode)): $($res.Stdout) $($res.Stderr)"
+    throw "sc.exe $scAction failed ($($res.ExitCode)): $($res.Stdout) $($res.Stderr)"
   }
 
-  $descRes = Invoke-ScCommand -ArgumentLine "description ArgusHostAgent `"Argus Sentinel monitoring and authorized recovery agent`""
+  $null = Invoke-ScCommand -ArgumentLine "description ArgusHostAgent `"Argus Sentinel monitoring and authorized recovery agent`""
   $failRes = Invoke-ScCommand -ArgumentLine "failure ArgusHostAgent reset= 86400 actions= restart/5000/restart/10000/restart/30000"
   if ($failRes.ExitCode -ne 0) {
     Write-ArgusLog -Level "WARNING" -Action "configure_recovery" -Status "warn" -Message "sc.exe failure returned $($failRes.ExitCode): $($failRes.Stdout)"
@@ -220,7 +235,7 @@ try {
   $lastStdout = $qcRes.Stdout
   $lastStderr = $qcRes.Stderr
   $lastExitCode = $qcRes.ExitCode
-  if ($qcRes.ExitCode -ne 0 -or $qcRes.Stdout -notmatch "argus-agent\.exe" -or $qcRes.Stdout -notmatch "--service-run" -or $qcRes.Stdout -notmatch "LocalService") {
+  if ($qcRes.ExitCode -ne 0 -or $qcRes.Stdout -notmatch "argus-agent\.exe" -or $qcRes.Stdout -notmatch "--service-run" -or $qcRes.Stdout -notmatch "LocalService" -or $qcRes.Stdout -notmatch "AUTO_START") {
     throw "SCM verification failed for ArgusHostAgent: $($qcRes.Stdout)"
   }
   Write-ArgusLog -Level "INFO" -Action "register_service" -Status "ok" -Message "Verified ArgusHostAgent in Windows SCM"
@@ -257,7 +272,12 @@ try {
   $errMsg = $_.Exception.Message
   $errCode = if ($lastExitCode -ne 0) { "$lastExitCode" } elseif ($LASTEXITCODE) { "$LASTEXITCODE" } else { "1" }
   Write-ArgusLog -Level "ERROR" -Action $currentStage -Status "failed" -Message $errMsg -ErrorCode $errCode
-  $svcExists = [bool](Get-Service -Name "ArgusHostAgent" -ErrorAction SilentlyContinue)
-  $svcRunning = $svcExists -and ((Get-Service -Name "ArgusHostAgent").Status -eq "Running")
+  $svcExists = $false
+  $svcRunning = $false
+  try {
+    $svcObj = Get-Service -Name "ArgusHostAgent" -ErrorAction SilentlyContinue
+    $svcExists = [bool]$svcObj
+    $svcRunning = $svcExists -and ($svcObj.Status -eq "Running")
+  } catch {}
   Write-ResultAndExit -ExitCode ([int]$errCode) -Success $false -Stage $currentStage -ErrorCode $errCode -Message $errMsg -ActualBinaryPath (if (Test-Path $exePath) { $exePath } else { "" }) -ServiceRegistered $svcExists -ServiceRunning $svcRunning -CorrectiveAction "Inspect $installerLog (stage=$currentStage, code=$errCode) and retry installation."
 }

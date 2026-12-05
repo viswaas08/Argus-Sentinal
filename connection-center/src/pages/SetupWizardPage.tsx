@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ShieldCheck, Server, AlertCircle, Wrench, CheckCircle2, RefreshCw } from 'lucide-react';
 import {
   checkHostService,
@@ -23,8 +23,11 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
   const [svcStatus, setSvcStatus] = useState<ServiceStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<InstallDiagnostics | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   const runCompatibilityCheck = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setDiagnostics(null);
     setBusy(true);
     try {
@@ -33,25 +36,29 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
       const svc = await checkHostService();
       setSvcStatus(svc);
       if (svc.installed && svc.running && svc.healthy) {
-        const ipc = await invokeHostIpc('get_service_status');
-        if (ipc.ok) {
-          setStep('verified');
-          onServiceVerified(sys, svc);
-          return;
+        try {
+          const ipc = await invokeHostIpc('get_service_status');
+          if (ipc.ok) {
+            setStep('verified');
+            onServiceVerified(sys, svc);
+            return;
+          }
+        } catch {
+          // IPC unavailable while service is running -> allow repair/compatibility screen
         }
       }
       setStep('compatibility');
     } catch (err) {
       setDiagnostics(parseInstallError(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
-  const installAndVerifyService = async () => {
+  const executeInstallAndVerify = async () => {
     setDiagnostics(null);
     setStep('progress');
-    setBusy(true);
     try {
       const installedSvc = await installHostService();
       if (!installedSvc.installed || !installedSvc.running || !installedSvc.healthy) {
@@ -70,15 +77,43 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
     } catch (err) {
       setDiagnostics(parseInstallError(err));
       setStep('install_required');
+    }
+  };
+
+  const installAndVerifyService = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await executeInstallAndVerify();
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const repairOrRollback = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setDiagnostics(null);
-    await invokeHostIpc('request_safe_service_restart', { mode: 'repair' });
-    await installAndVerifyService();
+    setBusy(true);
+    try {
+      const current = await checkHostService();
+      if (current.installed) {
+        try {
+          await invokeHostIpc('request_safe_service_restart', { mode: 'repair' });
+        } catch {
+          // Service may be stopped or IPC broken; proceed with elevated repair install
+        }
+      }
+      await executeInstallAndVerify();
+    } catch (err) {
+      setDiagnostics(parseInstallError(err));
+      setStep('install_required');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   return (
@@ -127,7 +162,7 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
           <button
             onClick={runCompatibilityCheck}
             disabled={busy}
-            className="mt-6 rounded-lg bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-cyan-400"
+            className="mt-6 rounded-lg bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
           >
             {busy ? 'Checking System...' : 'Check System Compatibility'}
           </button>
@@ -184,14 +219,14 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
             <button
               onClick={installAndVerifyService}
               disabled={busy}
-              className="rounded-lg bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950"
+              className="rounded-lg bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950 disabled:opacity-50"
             >
               {diagnostics ? 'Retry Installation' : 'Install & Verify Host Service'}
             </button>
             <button
               onClick={repairOrRollback}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-4 py-2.5 text-sm hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-4 py-2.5 text-sm hover:bg-slate-800 disabled:opacity-50"
             >
               <Wrench className="h-4 w-4" /> Repair / Rollback
             </button>

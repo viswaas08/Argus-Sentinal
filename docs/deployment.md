@@ -19,4 +19,4 @@ Run `argus_runtime` on a dedicated, always-on Windows or Linux machine (Firebase
 Set `GEMINI_API_KEY` only in the `argus_runtime` environment if Gemini investigation summaries are desired.
 
 ## 3. Host Agents
-Install the Host Agent on monitored Windows or Ubuntu/Debian hosts using `ArgusAgentSetup.exe`, `install-argus.ps1`, or `install-argus.sh`. No Docker or Kubernetes is required.
+Install the **Argus Sentinel Connection Center** desktop application (`Argus-Sentinel-Desktop-Setup-*-windows-x64.exe` or Linux `.deb`/`.rpm`/`.AppImage`), which bundles the Host Agent and automatically registers the service. For headless deployments, use `install-argus.ps1` (Windows) or `install-argus.sh` (Linux). No Docker or Kubernetes is required.

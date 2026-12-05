@@ -126,6 +126,160 @@ fn detect_system() -> SystemInfo {
     }
 }
 
+fn get_installed_agent_version(binary_path: &str) -> String {
+    match Command::new(binary_path).arg("--version").output() {
+        Ok(out) if out.status.success() => {
+            let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            raw.split_whitespace()
+                .last()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown")
+                .to_string()
+        }
+        _ => "unknown".to_string(),
+    }
+}
+
+fn validate_installer_result_json(raw: &str, corr_id: &str, log_file: &str) -> Result<serde_json::Value, String> {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+        serde_json::json!({
+            "correlationId": corr_id,
+            "failureClass": "result_file_invalid",
+            "failedStage": "result_file_invalid",
+            "logFile": log_file,
+            "message": format!("Installer result JSON is malformed: {}", e),
+            "correctiveAction": "Inspect C:\\ProgramData\\ArgusSentinel\\logs\\installer.log and retry installation."
+        })
+        .to_string()
+    })?;
+
+    let ok = parsed.get("ok").and_then(|v| v.as_bool());
+    if ok == Some(false) {
+        return Err(classify_structured_failure(&parsed, corr_id, log_file));
+    }
+
+    let has_corr = parsed
+        .get("correlationId")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let registered = parsed
+        .get("serviceRegistered")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let running = parsed
+        .get("serviceRunning")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if ok != Some(true) || !has_corr || !registered || !running {
+        return Err(serde_json::json!({
+            "correlationId": corr_id,
+            "failureClass": "result_file_invalid",
+            "failedStage": "result_file_invalid",
+            "logFile": log_file,
+            "message": "Installer result JSON is missing required verification fields (ok, correlationId, serviceRegistered, serviceRunning).",
+            "correctiveAction": "Inspect C:\\ProgramData\\ArgusSentinel\\logs\\installer.log and retry installation."
+        })
+        .to_string());
+    }
+
+    Ok(parsed)
+}
+
+fn classify_structured_failure(val: &serde_json::Value, corr_id: &str, log_file: &str) -> String {
+    let stage = val
+        .get("failedStage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("installer_execution");
+    let failure_class = match stage {
+        "uac_elevation" => "uac_elevation",
+        "elevation_launch" => "elevation_launch",
+        "register_service" | "service_registration" => "service_registration",
+        "start_service" | "verify_service" | "service_startup" => "service_startup",
+        "ipc_initialization" | "ipc_verification" => "ipc_initialization",
+        "result_file_invalid" => "result_file_invalid",
+        _ => "installer_execution",
+    };
+    let mut obj = val.as_object().cloned().unwrap_or_default();
+    obj.entry("correlationId".to_string())
+        .or_insert_with(|| serde_json::Value::String(corr_id.to_string()));
+    obj.entry("logFile".to_string())
+        .or_insert_with(|| serde_json::Value::String(log_file.to_string()));
+    obj.insert(
+        "failureClass".to_string(),
+        serde_json::Value::String(failure_class.to_string()),
+    );
+    serde_json::Value::Object(obj).to_string()
+}
+
+fn classify_installer_failure(
+    exit_code: Option<i32>,
+    structured: Option<&str>,
+    stdout: &str,
+    stderr: &str,
+    corr_id: &str,
+    log_file: &str,
+) -> String {
+    if let Some(raw) = structured {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) {
+            return classify_structured_failure(&val, corr_id, log_file);
+        }
+    }
+    if exit_code == Some(1223) {
+        return serde_json::json!({
+            "correlationId": corr_id,
+            "failureClass": "uac_elevation",
+            "failedStage": "uac_elevation",
+            "windowsErrorCode": "1223",
+            "powershellExitCode": 1223,
+            "logFile": log_file,
+            "message": "Administrator UAC prompt was cancelled by the user.",
+            "correctiveAction": "Click Retry Installation and accept the Windows Administrator UAC prompt."
+        })
+        .to_string();
+    }
+    serde_json::json!({
+        "correlationId": corr_id,
+        "failureClass": "installer_execution",
+        "failedStage": "installer_execution",
+        "windowsErrorCode": exit_code.map(|c| c.to_string()).unwrap_or_else(|| "1".to_string()),
+        "powershellExitCode": exit_code,
+        "stdout": stdout,
+        "stderr": stderr,
+        "expectedPath": r"C:\Program Files\ArgusSentinel\argus-agent.exe",
+        "logFile": log_file,
+        "message": format!("Installer failed with exit code {:?}", exit_code),
+        "correctiveAction": "Inspect installer.log for detailed stage failure and retry."
+    })
+    .to_string()
+}
+
+fn retry_with_backoff<T, F>(
+    max_attempts: usize,
+    delay: std::time::Duration,
+    mut op: F,
+) -> Result<T, String>
+where
+    F: FnMut(usize) -> Result<T, String>,
+{
+    let attempts = max_attempts.max(1);
+    let mut last_err = String::from("Operation failed");
+    for attempt in 1..=attempts {
+        match op(attempt) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                last_err = e;
+                if attempt < attempts && !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
 #[tauri::command]
 fn check_host_service() -> ServiceStatus {
     #[cfg(target_os = "windows")]
@@ -135,10 +289,11 @@ fn check_host_service() -> ServiceStatus {
             Ok(o) if o.status.success() => {
                 let text = String::from_utf8_lossy(&o.stdout);
                 let running = text.contains("RUNNING");
+                let version = get_installed_agent_version(r"C:\Program Files\ArgusSentinel\argus-agent.exe");
                 ServiceStatus {
                     installed: true,
                     running,
-                    version: "1.0.0".to_string(),
+                    version,
                     ipc_endpoint: r"\\.\pipe\argus-sentinel-agent".to_string(),
                     healthy: running,
                     message: if running {
@@ -167,7 +322,7 @@ fn check_host_service() -> ServiceStatus {
         ServiceStatus {
             installed: running || std::path::Path::new("/etc/systemd/system/argus-agent.service").exists(),
             running,
-            version: "1.0.0".to_string(),
+            version: get_installed_agent_version("/opt/argus-agent/argus-agent"),
             ipc_endpoint: "/run/argus-agent/argus.sock".to_string(),
             healthy: running,
             message: if running {
@@ -315,6 +470,7 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
             .map_err(|e| {
                 serde_json::json!({
                     "correlationId": corr_id,
+                    "failureClass": "elevation_launch",
                     "failedStage": "elevation_launch",
                     "message": format!("Failed to launch PowerShell: {}", e),
                     "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
@@ -323,6 +479,10 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
                 .to_string()
             })?;
 
+        let log_file = logging::default_log_dir()
+            .join("installer.log")
+            .to_string_lossy()
+            .to_string();
         let structured = std::fs::read_to_string(&result_json)
             .ok()
             .map(|s| s.trim_start_matches('\u{feff}').to_string());
@@ -342,62 +502,72 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
                 &format!("Installer exited with {:?}: {}", exit_code, stderr),
                 exit_code.map(|c| c.to_string()).as_deref(),
             );
-            if let Some(raw) = structured {
-                return Err(raw);
-            }
-            if exit_code == Some(1223) {
-                return Err(serde_json::json!({
-                    "correlationId": corr_id,
-                    "failedStage": "uac_elevation",
-                    "windowsErrorCode": "1223",
-                    "powershellExitCode": 1223,
-                    "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
-                    "message": "Administrator UAC prompt was cancelled by the user.",
-                    "correctiveAction": "Click Retry Installation and accept the Windows Administrator UAC prompt."
-                })
-                .to_string());
-            }
-            return Err(serde_json::json!({
-                "correlationId": corr_id,
-                "failedStage": "powershell_execution",
-                "windowsErrorCode": exit_code.map(|c| c.to_string()).unwrap_or_else(|| "1".to_string()),
-                "powershellExitCode": exit_code,
-                "stdout": stdout,
-                "stderr": stderr,
-                "expectedPath": r"C:\Program Files\ArgusSentinel\argus-agent.exe",
-                "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
-                "message": format!("Installer failed with exit code {:?}", exit_code),
-                "correctiveAction": "Inspect installer.log for detailed stage failure and retry."
-            })
-            .to_string());
+            return Err(classify_installer_failure(
+                exit_code,
+                structured.as_deref(),
+                &stdout,
+                &stderr,
+                &corr_id,
+                &log_file,
+            ));
         }
 
+        let raw_result = structured.ok_or_else(|| {
+            serde_json::json!({
+                "correlationId": corr_id,
+                "failureClass": "result_file_invalid",
+                "failedStage": "result_file_invalid",
+                "logFile": log_file,
+                "message": "Installer exited with code 0 but did not write a structured result JSON file.",
+                "correctiveAction": "Inspect C:\\ProgramData\\ArgusSentinel\\logs\\installer.log and retry installation."
+            })
+            .to_string()
+        })?;
+        validate_installer_result_json(&raw_result, &corr_id, &log_file)?;
+
         let svc = check_host_service();
-        if !svc.installed || !svc.running || !svc.healthy {
+        if !svc.installed {
             return Err(serde_json::json!({
                 "correlationId": corr_id,
-                "failedStage": "verify_service_running",
-                "serviceRegistered": svc.installed,
-                "serviceRunning": svc.running,
+                "failureClass": "service_registration",
+                "failedStage": "service_registration",
+                "serviceRegistered": false,
+                "serviceRunning": false,
                 "message": svc.message,
-                "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
+                "logFile": log_file,
                 "correctiveAction": "Check C:\\ProgramData\\ArgusSentinel\\logs\\installer.log and retry."
             })
             .to_string());
         }
+        if !svc.running || !svc.healthy {
+            return Err(serde_json::json!({
+                "correlationId": corr_id,
+                "failureClass": "service_startup",
+                "failedStage": "service_startup",
+                "serviceRegistered": svc.installed,
+                "serviceRunning": svc.running,
+                "message": svc.message,
+                "logFile": log_file,
+                "correctiveAction": "Check C:\\ProgramData\\ArgusSentinel\\logs\\installer.log and host-agent.log, then retry."
+            })
+            .to_string());
+        }
 
-        // Verify IPC availability after service startup
-        let ipc_check = invoke_host_ipc(IpcRequest {
-            operation: "get_service_status".to_string(),
-            params: serde_json::json!({}),
+        // Bounded retry for Named Pipe initialization after service startup
+        let ipc_check = retry_with_backoff(10, std::time::Duration::from_millis(500), |_| {
+            invoke_host_ipc(IpcRequest {
+                operation: "get_service_status".to_string(),
+                params: serde_json::json!({}),
+            })
         });
         if let Err(ipc_err) = ipc_check {
             return Err(serde_json::json!({
                 "correlationId": corr_id,
-                "failedStage": "ipc_verification",
+                "failureClass": "ipc_initialization",
+                "failedStage": "ipc_initialization",
                 "serviceRegistered": true,
                 "serviceRunning": true,
-                "message": format!("Service is running but IPC is unavailable: {}", ipc_err),
+                "message": format!("Service is running but IPC remained unavailable after retries: {}", ipc_err),
                 "logFile": logging::default_log_dir().join("ipc.log").to_string_lossy(),
                 "correctiveAction": "Wait a few seconds for Named Pipe initialization and click Retry Installation."
             })
@@ -594,4 +764,69 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Argus Sentinel Connection Center");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_complete_installer_result_json() {
+        let raw = r#"{"ok":true,"correlationId":"corr-1","serviceRegistered":true,"serviceRunning":true}"#;
+        let parsed = validate_installer_result_json(raw, "corr-1", "installer.log").unwrap();
+        assert_eq!(parsed["ok"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn rejects_malformed_or_incomplete_result_json() {
+        let malformed = validate_installer_result_json("{not-json", "corr-2", "installer.log");
+        assert!(malformed.is_err());
+        assert!(malformed.unwrap_err().contains("result_file_invalid"));
+
+        let missing_fields = validate_installer_result_json(
+            r#"{"ok":true,"correlationId":"corr-2","serviceRegistered":true,"serviceRunning":false}"#,
+            "corr-2",
+            "installer.log",
+        );
+        assert!(missing_fields.is_err());
+        assert!(missing_fields.unwrap_err().contains("result_file_invalid"));
+    }
+
+    #[test]
+    fn classifies_uac_and_service_registration_failures_separately() {
+        let uac = classify_installer_failure(Some(1223), None, "", "", "corr-3", "installer.log");
+        let uac_val: serde_json::Value = serde_json::from_str(&uac).unwrap();
+        assert_eq!(uac_val["failureClass"], "uac_elevation");
+
+        let sc_err = classify_installer_failure(
+            Some(1639),
+            Some(r#"{"ok":false,"failedStage":"register_service","windowsErrorCode":"1639"}"#),
+            "",
+            "",
+            "corr-4",
+            "installer.log",
+        );
+        let sc_val: serde_json::Value = serde_json::from_str(&sc_err).unwrap();
+        assert_eq!(sc_val["failureClass"], "service_registration");
+    }
+
+    #[test]
+    fn retry_with_backoff_retries_until_success_or_limit() {
+        let mut count = 0usize;
+        let ok = retry_with_backoff(5, std::time::Duration::from_millis(0), |attempt| {
+            count = attempt;
+            if attempt < 3 {
+                Err("pipe busy".to_string())
+            } else {
+                Ok("connected")
+            }
+        });
+        assert_eq!(ok.unwrap(), "connected");
+        assert_eq!(count, 3);
+
+        let err = retry_with_backoff::<(), _>(3, std::time::Duration::from_millis(0), |_| {
+            Err("still unavailable".to_string())
+        });
+        assert_eq!(err.unwrap_err(), "still unavailable");
+    }
 }

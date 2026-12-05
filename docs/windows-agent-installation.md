@@ -1,18 +1,23 @@
 # Windows Host Agent Installation
 
-## Supported Platforms
-- Windows 10, Windows 11, and compatible Windows Server releases.
+## Recommended: Desktop Application Installer
 
-## Option 1: Graphical EXE Installer (`ArgusAgentSetup.exe`)
-1. Build the binary with PyInstaller (`pyinstaller installers/windows/argus_agent.spec`) and package with Inno Setup (`iscc installers/windows/ArgusAgentSetup.iss`).
-2. Run `ArgusAgentSetup.exe`, select monitoring profile, and enter the single-use enrollment code from **Organization -> Agents -> Add Agent**.
+Install **Argus Sentinel Connection Center** using the official Windows installer (`Argus-Sentinel-Desktop-Setup-x64.exe`, or optional `Argus-Sentinel-Desktop-Setup-x64.msi`).
 
-## Option 2: PowerShell Installer (`install-argus.ps1`)
-Download and verify checksums before running (never pipe remote scripts into `Invoke-Expression`):
+The desktop application bundles `argus-agent.exe` and `installers/windows/install-argus.ps1` and automatically installs and verifies the `ArgusHostAgent` Windows Service (`NT AUTHORITY\LocalService`) during the Setup Wizard. No separate agent download is required.
+
+## Headless / Server Installation (PowerShell 5.1)
+
+For headless Windows servers or automated deployments, run the bundled PowerShell installer in an elevated Administrator PowerShell session:
+
 ```powershell
-.\installers\windows\install-argus.ps1 `
-  -EnrollmentCode "SNT1..." `
-  -ReleaseUrl "https://YOUR-CONFIGURED-DOMAIN/releases/argus-agent-win64.zip" `
-  -ExpectedSha256 "<published-sha256>"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installers\windows\install-argus.ps1 -LocalBinaryPath .\argus-agent.exe
 ```
-The service runs under `NT AUTHORITY\LocalService` (least privilege).
+
+If an enterprise enrollment token is provided via automation, enroll separately after service startup or pass `-EnrollmentToken` when prompted.
+
+## Verification & Logs
+
+- Service configuration: `sc.exe qc ArgusHostAgent`
+- Service state: `sc.exe query ArgusHostAgent`
+- Logs: `C:\ProgramData\ArgusSentinel\logs\installer.log`, `host-agent.log`, `ipc.log`, `connection-center.log`

@@ -15,7 +15,16 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def min_compatible_version(version: str) -> str:
+    """Compute minimum compatible agent version using MAJOR.MINOR.0 policy."""
+    parts = version.strip().lstrip("v").split(".")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"Invalid semantic version '{version}'")
+    return f"{parts[0]}.{parts[1]}.0"
+
+
 def generate_manifest(version: str, artifacts: List[Path], out_path: Path) -> Dict[str, object]:
+    normalized_version = version.strip().lstrip("v")
     entries = []
     for art in artifacts:
         if art.exists() and art.is_file():
@@ -27,8 +36,8 @@ def generate_manifest(version: str, artifacts: List[Path], out_path: Path) -> Di
                 }
             )
     manifest = {
-        "version": version,
-        "minCompatibleAgentVersion": "1.0.0",
+        "version": normalized_version,
+        "minCompatibleAgentVersion": min_compatible_version(normalized_version),
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "artifacts": entries,
     }

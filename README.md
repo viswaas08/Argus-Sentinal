@@ -8,7 +8,7 @@ Multi-tenant AI-powered infrastructure operations platform built on a Firebase S
 2. **Firebase Layer (`firebase/`)**: Authentication, Cloud Firestore multi-tenant schema, Security Rules, and composite indexes (Spark-compatible, no mandatory Blaze/Functions/Run).
 3. **Host Agent (`host_agent/`)**: Single reusable Python 3.12+ package (`argus_agent`) with Windows DPAPI / Linux restricted credential storage, SQLite offline buffering, and least-privilege service/systemd integration.
 4. **Argus AI Runtime (`argus_runtime/`)**: Always-on Python AsyncIO orchestrator supervising four logical AI workers (**Prediction**, **Detection**, **Recovery**, **Verification**), deterministic policy engine, Gemini investigation service, and FinOps analyzer.
-5. **Installers (`installers/`)**: Windows EXE (`ArgusAgentSetup.exe` via PyInstaller + Inno Setup), PowerShell (`install-argus.ps1`), and Linux (`install-argus.sh` + `argus-agent.service`).
+5. **Installers (`installers/`)**: Desktop Connection Center installers (NSIS `.exe` / `.msi` on Windows, `.deb`/`.rpm`/`.AppImage` on Linux) bundling the Host Agent, plus headless PowerShell (`install-argus.ps1`) and Linux (`install-argus.sh` + `argus-agent.service`) installers.
 
 ## Quick Start
 
