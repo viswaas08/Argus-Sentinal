@@ -21,12 +21,12 @@ export function FinOpsPage() {
     return () => unsub();
   }, [activeWorkspace, registerListener]);
 
-  const decide = async (recId: string, approve: boolean) => {
-    if (!activeWorkspace || !user || !db || !permissions.canApproveRecovery) return;
+  const setStatus = async (recId: string, nextStatus: 'approved' | 'rejected' | 'acknowledged' | 'dismissed') => {
+    if (!activeWorkspace || !user || !db) return;
     const orgId = activeWorkspace.org.id;
     const now = new Date().toISOString();
     await updateDoc(doc(db, 'organizations', orgId, 'optimization_recommendations', recId), {
-      status: approve ? 'approved' : 'rejected',
+      status: nextStatus,
       decidedByUid: user.uid,
       decidedAt: now,
     });
@@ -34,7 +34,7 @@ export function FinOpsPage() {
       orgId,
       actorUid: user.uid,
       actorRole: activeWorkspace.role,
-      action: approve ? 'finops.approved' : 'finops.rejected',
+      action: `finops.${nextStatus}`,
       targetType: 'optimization_recommendation',
       targetId: recId,
       details: {},
@@ -47,8 +47,8 @@ export function FinOpsPage() {
       <div>
         <h1 className="text-2xl font-bold">Cost Optimization & FinOps</h1>
         <p className="text-sm text-slate-400">
-          Evidence-backed utilization recommendations. Infrastructure changes require human
-          approval.
+          Evidence-backed utilization recommendations. Financial savings are reported only when a
+          pricing source is configured; local hosts report resource capacity efficiency.
         </p>
       </div>
 
@@ -70,19 +70,39 @@ export function FinOpsPage() {
             </p>
             <p className="mt-1 text-xs text-emerald-300">{String(r.estimatedImpact)}</p>
 
-            {r.status === 'pending_approval' && permissions.canApproveRecovery && (
-              <div className="mt-4 flex gap-2">
+            {r.status === 'pending_approval' && (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {permissions.canApproveRecovery && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setStatus(String(r.id), 'approved')}
+                      className="inline-flex items-center gap-1 rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+                    >
+                      <Check className="h-3.5 w-3.5" /> Approve Change
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatus(String(r.id), 'rejected')}
+                      className="inline-flex items-center gap-1 rounded border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300"
+                    >
+                      <X className="h-3.5 w-3.5" /> Reject
+                    </button>
+                  </>
+                )}
                 <button
-                  onClick={() => decide(String(r.id), true)}
-                  className="inline-flex items-center gap-1 rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+                  type="button"
+                  onClick={() => setStatus(String(r.id), 'acknowledged')}
+                  className="rounded border border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-800"
                 >
-                  <Check className="h-3.5 w-3.5" /> Approve Change
+                  Acknowledge
                 </button>
                 <button
-                  onClick={() => decide(String(r.id), false)}
-                  className="inline-flex items-center gap-1 rounded border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300"
+                  type="button"
+                  onClick={() => setStatus(String(r.id), 'dismissed')}
+                  className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-400 hover:bg-slate-800"
                 >
-                  <X className="h-3.5 w-3.5" /> Reject
+                  Dismiss
                 </button>
               </div>
             )}
@@ -90,7 +110,7 @@ export function FinOpsPage() {
         ))}
         {recs.length === 0 && (
           <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-sm text-slate-400">
-            No optimization recommendations generated yet.
+            No optimization recommendations generated yet. Telemetry must be collected first.
           </div>
         )}
       </div>

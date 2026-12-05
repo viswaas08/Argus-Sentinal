@@ -5,10 +5,11 @@ import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
+  updateProfile,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import type { UserProfile, WorkspaceType } from '../types/tenant';
 
@@ -26,6 +27,7 @@ interface AuthContextValue {
     plan: WorkspaceType,
     orgName?: string
   ) => Promise<void>;
+  updateUserProfile: (displayName: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -56,6 +58,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const userSnap = await getDoc(doc(db!, 'users', firebaseUser.uid));
         if (userSnap.exists()) {
           setProfile(userSnap.data() as UserProfile);
+        } else {
+          const fallbackProfile: UserProfile = {
+            uid: firebaseUser.uid,
+            email: firebaseUser.email || '',
+            displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Operator',
+            status: 'active',
+            plan: 'individual',
+            createdAt: new Date().toISOString(),
+          };
+          setProfile(fallbackProfile);
         }
 
         const tokenResult = await firebaseUser.getIdTokenResult();
@@ -99,7 +111,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const orgId = plan === 'individual' ? `personal_${uid}` : `org_${uid}_${Date.now()}`;
     const workspaceName =
-      plan === 'individual' ? `${displayName}'s Workspace` : orgName?.trim() || `${displayName} Org`;
+      plan === 'individual' ? `${displayName}'s Workspace` : orgName?.trim() || `${displayName} Team`;
 
     await setDoc(doc(db, 'organizations', orgId), {
       id: orgId,
@@ -153,7 +165,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ) => {
     if (!auth || !db) throw new Error('Firebase is not configured.');
     const cred = await createUserWithEmailAndPassword(auth, email, password);
+    await updateProfile(cred.user, { displayName });
     await provisionUserAndWorkspace(cred.user, displayName, plan, orgName);
+  };
+
+  const updateUserProfile = async (displayName: string) => {
+    if (!auth?.currentUser || !db) throw new Error('Not signed in.');
+    const trimmed = displayName.trim();
+    if (!trimmed) throw new Error('Display name cannot be empty.');
+    await updateProfile(auth.currentUser, { displayName: trimmed });
+    await setDoc(
+      doc(db, 'users', auth.currentUser.uid),
+      {
+        uid: auth.currentUser.uid,
+        email: auth.currentUser.email || '',
+        displayName: trimmed,
+        status: profile?.status || 'active',
+        plan: profile?.plan || 'individual',
+        createdAt: profile?.createdAt || new Date().toISOString(),
+        lastLoginAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    await updateDoc(doc(db, 'users', auth.currentUser.uid), { displayName: trimmed });
+    setProfile((prev) => (prev ? { ...prev, displayName: trimmed } : prev));
   };
 
   const signOut = async () => {
@@ -163,7 +198,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, profile, isPlatformAdmin, loading, signIn, signInWithGoogle, register, signOut }}
+      value={{
+        user,
+        profile,
+        isPlatformAdmin,
+        loading,
+        signIn,
+        signInWithGoogle,
+        register,
+        updateUserProfile,
+        signOut,
+      }}
     >
       {children}
     </AuthContext.Provider>

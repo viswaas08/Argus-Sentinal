@@ -38,4 +38,13 @@ describe('Multi-tenant Role Permissions', () => {
     const perms = getPermissionsForRole(null, 'organization');
     expect(Object.values(perms).every((v) => v === false)).toBe(true);
   });
+
+  it('allows operator to request recovery and denies viewer all mutating actions', () => {
+    const op = getPermissionsForRole('operator', 'organization');
+    expect(op.canRequestRecovery).toBe(true);
+    expect(op.canApproveRecovery).toBe(false);
+
+    const viewer = getPermissionsForRole('viewer', 'organization');
+    expect(Object.values(viewer).every((v) => v === false)).toBe(true);
+  });
 });

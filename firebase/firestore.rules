@@ -85,13 +85,18 @@ service cloud.firestore {
         request.resource.data.ownerUid == request.auth.uid &&
         request.resource.data.type in ['individual', 'organization'];
       allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
-      allow delete: if false;
+      allow delete: if (isSignedIn() && resource.data.ownerUid == request.auth.uid) || isPlatformAdmin();
 
       match /members/{userId} {
         allow read: if isMember(orgId) || isSelf(userId) || isPlatformAdmin();
         allow create: if (isSelf(userId) &&
           get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid == request.auth.uid &&
           request.resource.data.role in ['owner', 'admin']) ||
+          (isSelf(userId) &&
+           exists(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)) &&
+           get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.email == request.auth.token.email &&
+           get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.status == 'pending' &&
+           request.resource.data.role == get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.role) ||
           isOrgAdminOrOwner(orgId) || isPlatformAdmin();
         allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
         allow delete: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
@@ -103,7 +108,7 @@ service cloud.firestore {
           isPlatformAdmin();
         allow create: if isOrgAdminOrOwner(orgId) &&
           request.resource.data.orgId == orgId &&
-          request.resource.data.role in ['admin', 'manager', 'staff'];
+          request.resource.data.role in ['admin', 'manager', 'operator', 'staff', 'viewer'];
         allow update: if isOrgAdminOrOwner(orgId) ||
           (isSignedIn() && resource.data.email == request.auth.token.email &&
            request.resource.data.status in ['accepted', 'declined']);

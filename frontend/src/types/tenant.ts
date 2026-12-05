@@ -1,6 +1,6 @@
 export type WorkspaceType = 'individual' | 'organization';
 
-export type HumanRole = 'owner' | 'admin' | 'manager' | 'staff';
+export type HumanRole = 'owner' | 'admin' | 'manager' | 'operator' | 'staff' | 'viewer';
 
 export interface UserProfile {
   uid: string;
@@ -16,6 +16,8 @@ export interface Organization {
   id: string;
   name: string;
   type: WorkspaceType;
+  description?: string;
+  organizationName?: string;
   ownerUid: string;
   status: 'active' | 'suspended';
   plan: 'spark' | 'pro' | 'enterprise';
@@ -39,12 +41,15 @@ export interface OrganizationMember {
 export interface Invitation {
   id: string;
   orgId: string;
+  orgName?: string;
+  fullName: string;
   email: string;
   role: Exclude<HumanRole, 'owner'>;
-  status: 'pending' | 'accepted' | 'declined' | 'revoked';
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'revoked';
   invitedByUid: string;
   createdAt: string;
   expiresAt: string;
+  resentAt?: string;
 }
 
 export interface AuditLogEntry {

@@ -75,6 +75,7 @@ export function getPermissionsForRole(
         canManageSubscription: false,
         canViewFinOps: true,
       };
+    case 'operator':
     case 'staff':
       return {
         canManageOrgSettings: false,
@@ -83,6 +84,19 @@ export function getPermissionsForRole(
         canRevokeAgents: false,
         canAssignIncidents: false,
         canRequestRecovery: true,
+        canApproveRecovery: false,
+        canViewAuditLogs: false,
+        canManageSubscription: false,
+        canViewFinOps: false,
+      };
+    case 'viewer':
+      return {
+        canManageOrgSettings: false,
+        canManageMembers: false,
+        canRegisterAgents: false,
+        canRevokeAgents: false,
+        canAssignIncidents: false,
+        canRequestRecovery: false,
         canApproveRecovery: false,
         canViewAuditLogs: false,
         canManageSubscription: false,
