@@ -569,6 +569,24 @@ def _connect_named_pipe_overlapped(
     return False
 
 
+def _wait_overlapped(
+    pipe_handle: Any,
+    ov: Any,
+    deadline: float,
+    timeout_msg: str,
+    win32file_mod: Any,
+    win32event_mod: Any,
+) -> int:
+    ms_left = max(1, int((deadline - time.monotonic()) * 1000))
+    if win32event_mod.WaitForSingleObject(ov.hEvent, ms_left) != win32event_mod.WAIT_OBJECT_0:
+        try:
+            win32file_mod.CancelIo(pipe_handle)
+        except Exception:
+            pass
+        raise TimeoutError(timeout_msg)
+    return int(win32file_mod.GetOverlappedResult(pipe_handle, ov, False))
+
+
 def _read_pipe_exact_chunked(
     pipe_handle: Any,
     num_bytes: int,
@@ -587,18 +605,28 @@ def _read_pipe_exact_chunked(
         try:
             try:
                 rc, data = win32file_mod.ReadFile(pipe_handle, read_buf, ov)
-                n_read = win32file_mod.GetOverlappedResult(pipe_handle, ov, False) if rc == ERROR_IO_PENDING else len(data)
+                if rc == ERROR_IO_PENDING:
+                    n_read = _wait_overlapped(
+                        pipe_handle,
+                        ov,
+                        deadline,
+                        "Timed out reading IPC request from Named Pipe",
+                        win32file_mod,
+                        win32event_mod,
+                    )
+                else:
+                    n_read = len(data)
             except pywintypes_mod.error as exc:
                 if exc.winerror != ERROR_IO_PENDING:
                     raise
-                ms_left = max(1, int((deadline - time.monotonic()) * 1000))
-                if win32event_mod.WaitForSingleObject(ov.hEvent, ms_left) != win32event_mod.WAIT_OBJECT_0:
-                    try:
-                        win32file_mod.CancelIo(pipe_handle)
-                    except Exception:
-                        pass
-                    raise TimeoutError("Timed out reading IPC request from Named Pipe")
-                n_read = win32file_mod.GetOverlappedResult(pipe_handle, ov, False)
+                n_read = _wait_overlapped(
+                    pipe_handle,
+                    ov,
+                    deadline,
+                    "Timed out reading IPC request from Named Pipe",
+                    win32file_mod,
+                    win32event_mod,
+                )
             if n_read <= 0:
                 break
             buf.extend(bytes(read_buf)[:n_read])
@@ -624,18 +652,25 @@ def _write_pipe_all_overlapped(
             try:
                 rc, written = win32file_mod.WriteFile(pipe_handle, payload[offset:], ov)
                 if rc == ERROR_IO_PENDING:
-                    written = win32file_mod.GetOverlappedResult(pipe_handle, ov, True)
+                    written = _wait_overlapped(
+                        pipe_handle,
+                        ov,
+                        deadline,
+                        "Timed out writing IPC response to Named Pipe",
+                        win32file_mod,
+                        win32event_mod,
+                    )
             except pywintypes_mod.error as exc:
                 if exc.winerror != ERROR_IO_PENDING:
                     raise
-                ms_left = max(1, int((deadline - time.monotonic()) * 1000))
-                if win32event_mod.WaitForSingleObject(ov.hEvent, ms_left) != win32event_mod.WAIT_OBJECT_0:
-                    try:
-                        win32file_mod.CancelIo(pipe_handle)
-                    except Exception:
-                        pass
-                    raise TimeoutError("Timed out writing IPC response to Named Pipe")
-                written = win32file_mod.GetOverlappedResult(pipe_handle, ov, False)
+                written = _wait_overlapped(
+                    pipe_handle,
+                    ov,
+                    deadline,
+                    "Timed out writing IPC response to Named Pipe",
+                    win32file_mod,
+                    win32event_mod,
+                )
             if written <= 0:
                 raise OSError("WriteFile wrote 0 bytes to Named Pipe")
             offset += written

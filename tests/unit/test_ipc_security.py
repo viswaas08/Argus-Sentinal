@@ -169,3 +169,52 @@ def test_connect_named_pipe_overlapped_treats_error_pipe_connected_as_success():
         )
         is True
     )
+
+
+def test_read_pipe_exact_chunked_waits_for_event_when_readfile_returns_io_pending():
+    from argus_agent.ipc.server import ERROR_IO_PENDING, _read_pipe_exact_chunked
+
+    events = []
+
+    class FakeOv:
+        hEvent = 42
+
+    class FakePyWinTypes:
+        error = OSError
+        OVERLAPPED = FakeOv
+
+    class FakeWin32Event:
+        WAIT_OBJECT_0 = 0
+
+        @staticmethod
+        def CreateEvent(_a, _b, _c, _d):
+            return 42
+
+        @staticmethod
+        def WaitForSingleObject(ev, _ms):
+            events.append(("wait", ev))
+            return 0
+
+    class FakeWin32File:
+        @staticmethod
+        def AllocateReadBuffer(n):
+            return bytearray(n)
+
+        @staticmethod
+        def ReadFile(_h, buf, _ov):
+            buf[:4] = b"test"
+            return ERROR_IO_PENDING, buf
+
+        @staticmethod
+        def GetOverlappedResult(_h, _ov, bwait):
+            events.append(("result", bwait))
+            return 4
+
+        @staticmethod
+        def CloseHandle(_h):
+            events.append(("close", _h))
+
+    out = _read_pipe_exact_chunked(1, 4, 2.0, FakeWin32File, FakeWin32Event, FakePyWinTypes)
+    assert out == b"test"
+    assert events[0] == ("wait", 42)
+    assert events[1] == ("result", False)
