@@ -18,11 +18,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
+          cache-dependency-path: "requirements-test.txt"
 
       - name: Install Python test and runtime dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest psutil pydantic requests scikit-learn numpy
+          pip install -r requirements-test.txt
 
       - name: Run Python unit, integration, and security tests
         run: |
@@ -61,9 +62,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements-test.txt"
 
       - name: Validate Python syntax and workflow YAML
         run: |
-          pip install pyyaml
+          pip install -r requirements-test.txt
           python -m compileall -q host_agent argus_runtime scripts tests
           python -c "import glob, yaml; [yaml.safe_load(open(f, encoding='utf-8')) for f in glob.glob('.github/workflows/*.yml')]; print('Workflow YAML valid')"
