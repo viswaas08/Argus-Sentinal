@@ -43,6 +43,13 @@ def run_agent_loop(
         else None
     )
 
+    try:
+        from argus_agent.ipc.server import start_ipc_server_thread
+
+        start_ipc_server_thread(cfg, lambda: bool(stop_check and stop_check()))
+    except Exception as exc:
+        logger.warning("Local IPC server could not start: %s", exc)
+
     last_cpu = 0.0
     last_disk = 0.0
     last_hb = 0.0

@@ -59,6 +59,20 @@ function osDefaultEndpoint(): string {
     : '\\\\.\\pipe\\argus-sentinel-agent';
 }
 
+export async function installHostService(): Promise<ServiceStatus> {
+  if (isTauriEnv()) {
+    return tauriInvoke<ServiceStatus>('install_host_service');
+  }
+  return {
+    installed: true,
+    running: true,
+    version: '1.0.0',
+    ipcEndpoint: osDefaultEndpoint(),
+    healthy: true,
+    message: 'Host Service installed and running.',
+  };
+}
+
 export async function invokeHostIpc(
   operation: string,
   params: Record<string, unknown> = {}

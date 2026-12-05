@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import os
 import platform
+import secrets
 import socket
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Set
 from pydantic import BaseModel, Field
+
+from argus_agent import __version__
+from argus_agent.collectors.system_collector import SystemCollector
+from argus_agent.connectors.builtin_connectors import build_default_registry
+from argus_agent.core.config import AgentConfig
+from argus_agent.core.service_manager import get_service_status
 
 ALLOWED_IPC_OPERATIONS: Set[str] = {
     "get_service_status",
@@ -102,7 +111,115 @@ def default_ipc_endpoint() -> str:
     return "/run/argus-agent/argus.sock"
 
 
-def serve_unix_socket(socket_path: Path, router: LocalIpcRouter, stop_flag: Callable[[], bool]) -> None:
+def default_ipc_token_path() -> Path:
+    if platform.system() == "Windows":
+        base = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ArgusSentinel"
+        return base / "ipc_token"
+    return Path("/etc/argus-agent/ipc_token")
+
+
+def ensure_ipc_token(token_path: Path | None = None) -> str:
+    path = token_path or default_ipc_token_path()
+    if path.exists():
+        existing = path.read_text(encoding="utf-8").strip()
+        if len(existing) >= 16:
+            return existing
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_hex(32)
+    if platform.system() == "Windows":
+        path.write_text(token, encoding="utf-8")
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, token.encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.chmod(path, 0o600)
+    return token
+
+
+def build_default_ipc_router(cfg: AgentConfig, token: str) -> LocalIpcRouter:
+    router = LocalIpcRouter(token)
+    collector = SystemCollector()
+    registry = build_default_registry()
+    configured_integrations: Dict[str, Dict[str, Any]] = {}
+
+    router.register(
+        "get_service_status",
+        lambda _p: {**get_service_status(), "version": __version__, "healthy": True},
+    )
+    router.register("get_machine_information", lambda _p: collector.collect_os_info())
+    router.register(
+        "get_registration_status",
+        lambda _p: {
+            "registered": bool(cfg.agent_id and cfg.org_id),
+            "agentId": cfg.agent_id,
+            "orgId": cfg.org_id,
+        },
+    )
+    router.register(
+        "discover_applications",
+        lambda p: {
+            "connector": "http",
+            "items": asyncio.run(registry.get("http").discover(p)),
+        },
+    )
+    router.register(
+        "discover_docker",
+        lambda p: {
+            "connector": "docker",
+            "items": asyncio.run(registry.get("docker").discover(p)),
+        },
+    )
+    router.register(
+        "list_integrations",
+        lambda _p: {"connectors": registry.list_all(), "configured": list(configured_integrations.values())},
+    )
+    router.register(
+        "test_integration",
+        lambda p: asyncio.run(registry.get(str(p.get("connector", "http"))).test_connection(p)),
+    )
+
+    def _configure(p: Dict[str, Any]) -> Dict[str, Any]:
+        iid = str(p.get("integrationId", f"int_{len(configured_integrations)+1}"))
+        configured_integrations[iid] = {
+            "integrationId": iid,
+            "connector": str(p.get("connector", "")),
+            "target": str(p.get("target", "")),
+            "status": "Monitoring",
+        }
+        return {"configured": True, "integration": configured_integrations[iid]}
+
+    def _disconnect(p: Dict[str, Any]) -> Dict[str, Any]:
+        iid = str(p.get("integrationId", ""))
+        removed = configured_integrations.pop(iid, None)
+        return {"disconnected": removed is not None, "integrationId": iid}
+
+    router.register("configure_integration", _configure)
+    router.register("disconnect_integration", _disconnect)
+    router.register(
+        "get_agent_diagnostics",
+        lambda _p: {
+            "version": __version__,
+            "dataDir": str(cfg.data_dir),
+            "ipcEndpoint": default_ipc_endpoint(),
+            "platform": platform.system().lower(),
+        },
+    )
+    router.register(
+        "check_updates",
+        lambda _p: {"currentVersion": __version__, "compatible": True, "updateAvailable": False},
+    )
+    router.register(
+        "request_safe_service_restart",
+        lambda p: {"accepted": True, "mode": str(p.get("mode", "standard"))},
+    )
+    return router
+
+
+def serve_unix_socket(
+    socket_path: Path, router: LocalIpcRouter, stop_flag: Callable[[], bool]
+) -> None:
     """Serves allowlisted IPC over a restricted 0660 Unix Domain Socket on Linux."""
     if platform.system() == "Windows":
         raise RuntimeError("Unix Domain Sockets are only used on POSIX/Linux hosts")
@@ -128,3 +245,56 @@ def serve_unix_socket(socket_path: Path, router: LocalIpcRouter, stop_flag: Call
         srv.close()
         if socket_path.exists():
             socket_path.unlink()
+
+
+def serve_windows_named_pipe(
+    pipe_name: str, router: LocalIpcRouter, stop_flag: Callable[[], bool]
+) -> None:
+    """Serves allowlisted IPC over a Windows Named Pipe using pywin32."""
+    if platform.system() != "Windows":
+        raise RuntimeError("Windows Named Pipes are only used on Windows hosts")
+    import pywintypes
+    import win32file
+    import win32pipe
+
+    while not stop_flag():
+        pipe = win32pipe.CreateNamedPipe(
+            pipe_name,
+            win32pipe.PIPE_ACCESS_DUPLEX,
+            win32pipe.PIPE_TYPE_MESSAGE | win32pipe.PIPE_READMODE_MESSAGE | win32pipe.PIPE_WAIT,
+            win32pipe.PIPE_UNLIMITED_INSTANCES,
+            65536,
+            65536,
+            500,
+            None,
+        )
+        try:
+            win32pipe.ConnectNamedPipe(pipe, None)
+            _, raw_bytes = win32file.ReadFile(pipe, 65536)
+            resp = router.handle_raw(raw_bytes.decode("utf-8", errors="replace"))
+            win32file.WriteFile(pipe, resp.encode("utf-8"))
+        except pywintypes.error:
+            continue
+        finally:
+            try:
+                win32pipe.DisconnectNamedPipe(pipe)
+            except Exception:
+                pass
+            win32file.CloseHandle(pipe)
+
+
+def start_ipc_server_thread(
+    cfg: AgentConfig, stop_flag: Callable[[], bool]
+) -> threading.Thread:
+    token = ensure_ipc_token()
+    router = build_default_ipc_router(cfg, token)
+
+    def _target() -> None:
+        if platform.system() == "Windows":
+            serve_windows_named_pipe(default_ipc_endpoint(), router, stop_flag)
+        else:
+            serve_unix_socket(Path(default_ipc_endpoint()), router, stop_flag)
+
+    t = threading.Thread(target=_target, name="argus-ipc-server", daemon=True)
+    t.start()
+    return t

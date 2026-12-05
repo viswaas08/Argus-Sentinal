@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+LOCAL_BINARY=""
 ENROLLMENT_CODE=""
 RELEASE_URL=""
 EXPECTED_SHA256=""
 INSTALL_DIR="/opt/argus-agent"
 CONFIG_DIR="/etc/argus-agent"
 DATA_DIR="/var/lib/argus-agent"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --local-binary) LOCAL_BINARY="$2"; shift 2 ;;
     --enrollment-code) ENROLLMENT_CODE="$2"; shift 2 ;;
     --release-url) RELEASE_URL="$2"; shift 2 ;;
     --sha256) EXPECTED_SHA256="$2"; shift 2 ;;
@@ -22,53 +25,54 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-if [[ -z "$ENROLLMENT_CODE" || -z "$RELEASE_URL" || -z "$EXPECTED_SHA256" ]]; then
-  echo "Usage: sudo bash install-argus.sh --enrollment-code CODE --release-url URL --sha256 HASH" >&2
-  exit 1
-fi
-
-# Detect distribution
 if [[ -r /etc/os-release ]]; then
   # shellcheck disable=SC1091
   source /etc/os-release
   case "${ID:-}" in
-    ubuntu|debian) echo "Detected supported OS: ${PRETTY_NAME:-$ID}" ;;
-    *) echo "Unsupported distribution: ${ID:-unknown}. Ubuntu LTS and Debian stable are supported." >&2; exit 1 ;;
+    ubuntu|debian|fedora|rhel|centos|rocky|almalinux) echo "Detected supported OS: ${PRETTY_NAME:-$ID}" ;;
+    *) echo "Warning: unverified distribution ${ID:-unknown}; continuing." ;;
   esac
 fi
 
-ARCH="$(uname -m)"
-echo "Architecture: $ARCH"
-
-TMP_ARCHIVE="$(mktemp /tmp/argus-agent-XXXXXX.tar.gz)"
-trap 'rm -f "$TMP_ARCHIVE"' EXIT
-
-curl -fsSL "$RELEASE_URL" -o "$TMP_ARCHIVE"
-ACTUAL_SHA256="$(sha256sum "$TMP_ARCHIVE" | awk '{print $1}')"
-if [[ "${ACTUAL_SHA256,,}" != "${EXPECTED_SHA256,,}" ]]; then
-  echo "Checksum verification failed! Expected $EXPECTED_SHA256, got $ACTUAL_SHA256" >&2
-  exit 1
+if [[ -z "$LOCAL_BINARY" && -f "$SCRIPT_DIR/argus-agent" ]]; then
+  LOCAL_BINARY="$SCRIPT_DIR/argus-agent"
 fi
 
-# Create restricted dedicated system user
 if ! id -u argus >/dev/null 2>&1; then
   useradd --system --no-create-home --shell /usr/sbin/nologin argus
 fi
 
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$DATA_DIR"
-tar -xzf "$TMP_ARCHIVE" -C "$INSTALL_DIR"
+
+if [[ -n "$LOCAL_BINARY" && -f "$LOCAL_BINARY" ]]; then
+  echo "Installing bundled Host Service binary from $LOCAL_BINARY..."
+  install -m 0755 "$LOCAL_BINARY" "$INSTALL_DIR/argus-agent"
+elif [[ -n "$RELEASE_URL" && -n "$EXPECTED_SHA256" ]]; then
+  TMP_ARCHIVE="$(mktemp /tmp/argus-agent-XXXXXX.tar.gz)"
+  trap 'rm -f "$TMP_ARCHIVE"' EXIT
+  curl -fsSL "$RELEASE_URL" -o "$TMP_ARCHIVE"
+  ACTUAL_SHA256="$(sha256sum "$TMP_ARCHIVE" | awk '{print $1}')"
+  if [[ "${ACTUAL_SHA256,,}" != "${EXPECTED_SHA256,,}" ]]; then
+    echo "Checksum verification failed! Expected $EXPECTED_SHA256, got $ACTUAL_SHA256" >&2
+    exit 1
+  fi
+  tar -xzf "$TMP_ARCHIVE" -C "$INSTALL_DIR"
+else
+  echo "Error: provide --local-binary PATH or --release-url URL --sha256 HASH" >&2
+  exit 1
+fi
 
 chown -R argus:argus "$DATA_DIR" "$CONFIG_DIR"
 chmod 0750 "$CONFIG_DIR" "$DATA_DIR"
 
-# Enroll machine as restricted user
-su -s /bin/sh argus -c "$INSTALL_DIR/argus-agent --enroll '$ENROLLMENT_CODE'"
+if [[ -n "$ENROLLMENT_CODE" ]]; then
+  su -s /bin/sh argus -c "$INSTALL_DIR/argus-agent --enroll '$ENROLLMENT_CODE'"
+fi
 
-# Install hardened systemd unit
-install -m 0644 "$(dirname "$0")/argus-agent.service" /etc/systemd/system/argus-agent.service
+install -m 0644 "$SCRIPT_DIR/argus-agent.service" /etc/systemd/system/argus-agent.service
 systemctl daemon-reload
 systemctl enable argus-agent.service
-systemctl start argus-agent.service
+systemctl restart argus-agent.service
 
 sleep 2
 if ! systemctl is-active --quiet argus-agent.service; then
@@ -77,4 +81,4 @@ if ! systemctl is-active --quiet argus-agent.service; then
   exit 1
 fi
 
-echo "Argus Sentinel Host Agent installed, enrolled, and running."
+echo "Argus Sentinel Host Service installed and running."

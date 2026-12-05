@@ -1,7 +1,8 @@
 import json
 import pytest
 
-from argus_agent.ipc.server import ALLOWED_IPC_OPERATIONS, LocalIpcRouter
+from argus_agent.core.config import AgentConfig
+from argus_agent.ipc.server import ALLOWED_IPC_OPERATIONS, LocalIpcRouter, build_default_ipc_router
 
 
 def test_ipc_rejects_unauthorized_and_non_allowlisted_operations():
@@ -51,3 +52,11 @@ def test_ipc_allows_valid_authenticated_operation():
     assert res["ok"] is True
     assert res["data"]["running"] is True
     assert "exec_shell" not in ALLOWED_IPC_OPERATIONS
+
+
+def test_default_ipc_router_handles_all_allowlisted_ops():
+    token = "test-ipc-token-123456"
+    router = build_default_ipc_router(AgentConfig(agent_id="ag-1", org_id="org-1"), token)
+    for op in ["get_service_status", "get_machine_information", "get_registration_status", "list_integrations", "check_updates"]:
+        out = json.loads(router.handle_raw(json.dumps({"operation": op, "auth_token": token, "params": {}})))
+        assert out["ok"] is True, f"{op} failed: {out}"

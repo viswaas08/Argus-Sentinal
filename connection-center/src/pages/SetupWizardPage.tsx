@@ -3,6 +3,7 @@ import { ShieldCheck, Server, AlertCircle, Wrench, CheckCircle2, RefreshCw } fro
 import {
   checkHostService,
   detectSystem,
+  installHostService,
   invokeHostIpc,
   type ServiceStatus,
   type SystemInfo,
@@ -50,23 +51,18 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
     setStep('progress');
     setBusy(true);
     try {
-      const ipc = await invokeHostIpc('get_service_status', { action: 'verify_or_install' });
+      const installedSvc = await installHostService();
+      if (!installedSvc.installed || !installedSvc.running || !installedSvc.healthy) {
+        throw new Error(installedSvc.message || 'Host Service is not running after installation');
+      }
+      const ipc = await invokeHostIpc('get_service_status');
       if (!ipc.ok) {
         throw new Error('Authenticated IPC handshake failed after installation');
       }
       const sys = sysInfo || (await detectSystem());
-      const verifiedSvc: ServiceStatus = {
-        installed: true,
-        running: true,
-        version: '1.0.0',
-        ipcEndpoint:
-          sys.os === 'linux' ? '/run/argus-agent/argus.sock' : '\\\\.\\pipe\\argus-sentinel-agent',
-        healthy: true,
-        message: 'Host Service installed, running, and IPC handshake verified.',
-      };
-      setSvcStatus(verifiedSvc);
+      setSvcStatus(installedSvc);
       setStep('verified');
-      onServiceVerified(sys, verifiedSvc);
+      onServiceVerified(sys, installedSvc);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Service installation failed');
       setStep('install_required');

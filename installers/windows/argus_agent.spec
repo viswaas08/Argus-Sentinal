@@ -1,16 +1,29 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
+
 block_cipher = None
 
+hidden_imports = collect_submodules('argus_agent') + [
+    'win32timezone',
+    'win32serviceutil',
+    'win32service',
+    'win32event',
+    'servicemanager',
+    'win32pipe',
+    'win32file',
+    'win32security',
+    'pywintypes',
+    'pydantic',
+    'psutil',
+    'requests',
+]
+
 a = Analysis(
-    ['../../host_agent/argus_agent/core/lifecycle.py'],
+    ['../../host_agent/argus_agent/cli.py'],
     pathex=['../../host_agent'],
     binaries=[],
     datas=[],
-    hiddenimports=[
-        'win32timezone',
-        'argus_agent.windows.win_service_host',
-        'argus_agent.windows.win_services',
-    ],
+    hiddenimports=hidden_imports,
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

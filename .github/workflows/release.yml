@@ -1,41 +1,201 @@
 name: Argus Sentinel Release
 
 on:
+  workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
-  build-packages:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-          - os: ubuntu-22.04
-    runs-on: ${{ matrix.os }}
+  windows-x64:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            frontend/package-lock.json
+            connection-center/package-lock.json
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Linux Tauri dependencies
-        if: matrix.os == 'ubuntu-22.04'
+      - name: Install Python dependencies & run Python tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm
+          python -m pip install --upgrade pip
+          pip install pytest pyinstaller psutil pydantic requests scikit-learn numpy pywin32
+          pytest -v
 
-      - name: Package Python Host Agent
+      - name: Install, test, and build Web Dashboard (frontend)
         run: |
-          pip install pyinstaller psutil pydantic requests
-          pyinstaller installers/windows/argus_agent.spec
+          npm ci --prefix frontend
+          npm test --prefix frontend
+          npm run build --prefix frontend
 
-      - name: Build Connection Center
+      - name: Install, test, and build Connection Center UI
         run: |
           npm ci --prefix connection-center
-          npx --prefix connection-center @tauri-apps/cli build
+          npm test --prefix connection-center
+          npm run build --prefix connection-center
+
+      - name: Package Windows Host Agent (PyInstaller) & verify binary
+        run: |
+          pyinstaller --clean --noconfirm installers/windows/argus_agent.spec
+          .\dist\argus-agent.exe --version
+          .\dist\argus-agent.exe --health
+          Copy-Item -Path .\dist\argus-agent.exe -Destination .\src-tauri\resources\argus-agent.exe -Force
+
+      - name: Build Tauri Windows installers (NSIS & MSI)
+        run: |
+          npx --yes @tauri-apps/cli@^2 build
+
+      - name: Validate Windows installer outputs & generate SHA-256 manifest
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts\windows | Out-Null
+          $installers = Get-ChildItem -Path src-tauri\target\release\bundle -Recurse -Include *.exe,*.msi
+          if ($installers.Count -eq 0) {
+            throw "No Windows .exe or .msi installers were generated!"
+          }
+          foreach ($file in $installers) {
+            if ($file.Length -le 0) { throw "Empty installer file: $($file.FullName)" }
+            Copy-Item $file.FullName -Destination release-artifacts\windows\ -Force
+          }
+          Copy-Item .\dist\argus-agent.exe -Destination release-artifacts\windows\argus-agent-windows-x64.exe -Force
+          python -c "from pathlib import Path; from scripts.build_release_manifest import generate_manifest; files = list(Path('release-artifacts/windows').iterdir()); generate_manifest('1.0.0', files, Path('release-artifacts/windows/manifest-windows-x64.json'))"
+          Get-FileHash release-artifacts\windows\* -Algorithm SHA256 | Format-Table -AutoSize
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-windows-x64
+          path: release-artifacts/windows/*
+          if-no-files-found: error
+
+  ubuntu-x64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            frontend/package-lock.json
+            connection-center/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Ubuntu Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm
+
+      - name: Install Python dependencies & run Python tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pyinstaller psutil pydantic requests scikit-learn numpy
+          pytest -v
+
+      - name: Install, test, and build Web Dashboard (frontend)
+        run: |
+          npm ci --prefix frontend
+          npm test --prefix frontend
+          npm run build --prefix frontend
+
+      - name: Install, test, and build Connection Center UI
+        run: |
+          npm ci --prefix connection-center
+          npm test --prefix connection-center
+          npm run build --prefix connection-center
+
+      - name: Package Linux Host Agent (PyInstaller) & verify binary
+        run: |
+          pyinstaller --clean --noconfirm installers/linux/argus_agent_linux.spec
+          ./dist/argus-agent --version
+          ./dist/argus-agent --health
+          cp -f ./dist/argus-agent ./src-tauri/resources/argus-agent
+          chmod +x ./src-tauri/resources/argus-agent
+
+      - name: Build Tauri Linux packages (DEB, RPM, AppImage)
+        run: |
+          npx --yes @tauri-apps/cli@^2 build
+
+      - name: Validate Linux package outputs & generate SHA-256 manifest
+        run: |
+          mkdir -p release-artifacts/linux
+          FOUND=0
+          for ext in deb rpm AppImage; do
+            for f in src-tauri/target/release/bundle/$ext/*.$ext src-tauri/target/release/bundle/*/*.$ext; do
+              if [ -f "$f" ] && [ -s "$f" ]; then
+                cp -f "$f" release-artifacts/linux/
+                FOUND=$((FOUND + 1))
+              fi
+            done
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "Error: No Linux packages (.deb, .rpm, .AppImage) were generated!" >&2
+            exit 1
+          fi
+          cp -f ./dist/argus-agent release-artifacts/linux/argus-agent-linux-x64
+          cp -f installers/linux/argus-sentinel-server.sh release-artifacts/linux/
+          cp -f installers/linux/install-argus.sh release-artifacts/linux/
+          cp -f installers/linux/argus-agent.service release-artifacts/linux/
+          python -c "from pathlib import Path; from scripts.build_release_manifest import generate_manifest; files = list(Path('release-artifacts/linux').iterdir()); generate_manifest('1.0.0', files, Path('release-artifacts/linux/manifest-linux-x64.json'))"
+          sha256sum release-artifacts/linux/*
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-ubuntu-x64
+          path: release-artifacts/linux/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: [windows-x64, ubuntu-x64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          find dist-artifacts -type f ! -name "SHA256SUMS.txt" -exec sha256sum {} + > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist-artifacts/**/*
+            SHA256SUMS.txt

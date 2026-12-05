@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::Command;
+use tauri::Manager;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +47,20 @@ const ALLOWED_IPC_OPS: &[&str] = &[
     "request_safe_service_restart",
 ];
 
+fn read_ipc_token() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    let path = {
+        let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+        PathBuf::from(base).join("ArgusSentinel").join("ipc_token")
+    };
+    #[cfg(not(target_os = "windows"))]
+    let path = PathBuf::from("/etc/argus-agent/ipc_token");
+
+    std::fs::read_to_string(&path)
+        .map(|s| s.trim().to_string())
+        .map_err(|e| format!("Failed to read IPC token at {}: {}", path.display(), e))
+}
+
 #[tauri::command]
 fn detect_system() -> SystemInfo {
     let os = std::env::consts::OS.to_string();
@@ -54,7 +71,7 @@ fn detect_system() -> SystemInfo {
         .unwrap_or_else(|_| "unknown-host".to_string());
 
     #[cfg(target_os = "windows")]
-    let webview2_available = true; // Validated by NSIS/MSI bootstrapper at install time
+    let webview2_available = true; // Validated and installed by NSIS/MSI bootstrapper
     #[cfg(not(target_os = "windows"))]
     let webview2_available = true;
 
@@ -132,15 +149,106 @@ fn check_host_service() -> ServiceStatus {
 }
 
 #[tauri::command]
+fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> {
+    let resource_dir = app
+        .path()
+        .resource_dir()
+        .map_err(|e| format!("Failed to locate bundled resources: {}", e))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let script = resource_dir.join("install-argus.ps1");
+        let binary = resource_dir.join("argus-agent.exe");
+        let ps_args = format!(
+            "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{}\" -LocalBinaryPath \"{}\"'",
+            script.display(),
+            binary.display()
+        );
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &ps_args])
+            .status()
+            .map_err(|e| format!("Failed to launch elevated Windows installer: {}", e))?;
+        if !status.success() {
+            return Err("Elevated Windows service installation did not complete".to_string());
+        }
+        Ok(check_host_service())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let script = resource_dir.join("install-argus.sh");
+        let binary = resource_dir.join("argus-agent");
+        let status = Command::new("pkexec")
+            .args([
+                "bash",
+                &script.to_string_lossy(),
+                "--local-binary",
+                &binary.to_string_lossy(),
+            ])
+            .status()
+            .map_err(|e| format!("Failed to launch elevated Linux installer via pkexec: {}", e))?;
+        if !status.success() {
+            return Err("Elevated Linux service installation did not complete".to_string());
+        }
+        Ok(check_host_service())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        Err("Unsupported OS for Host Service installation".to_string())
+    }
+}
+
+#[tauri::command]
 fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
     if !ALLOWED_IPC_OPS.contains(&req.operation.as_str()) {
         return Err(format!("IPC operation '{}' is not in allowlist", req.operation));
     }
-    Ok(serde_json::json!({
-        "ok": true,
+
+    let token = read_ipc_token()?;
+    let payload = serde_json::json!({
         "operation": req.operation,
+        "auth_token": token,
         "params": req.params
-    }))
+    })
+    .to_string();
+
+    #[cfg(target_os = "windows")]
+    let raw_resp = {
+        let mut pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(r"\\.\pipe\argus-sentinel-agent")
+            .map_err(|e| format!("Failed to connect to Host Service Named Pipe: {}", e))?;
+        pipe.write_all(payload.as_bytes())
+            .map_err(|e| format!("Failed to write to Named Pipe: {}", e))?;
+        let mut buf = String::new();
+        pipe.read_to_string(&mut buf)
+            .map_err(|e| format!("Failed to read from Named Pipe: {}", e))?;
+        buf
+    };
+
+    #[cfg(target_os = "linux")]
+    let raw_resp = {
+        use std::os::unix::net::UnixStream;
+        let mut stream = UnixStream::connect("/run/argus-agent/argus.sock")
+            .map_err(|e| format!("Failed to connect to Host Service Unix socket: {}", e))?;
+        stream
+            .write_all(payload.as_bytes())
+            .map_err(|e| format!("Failed to write to Unix socket: {}", e))?;
+        stream.shutdown(std::net::Shutdown::Write).ok();
+        let mut buf = String::new();
+        stream
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("Failed to read from Unix socket: {}", e))?;
+        buf
+    };
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let raw_resp = String::new();
+
+    serde_json::from_str::<serde_json::Value>(&raw_resp)
+        .map_err(|e| format!("Invalid JSON response from Host Service IPC: {}", e))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -149,6 +257,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             detect_system,
             check_host_service,
+            install_host_service,
             invoke_host_ipc
         ])
         .run(tauri::generate_context!())

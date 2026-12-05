@@ -26,7 +26,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi", "deb", "rpm", "appimage"],
+    "targets": "all",
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
@@ -37,13 +37,14 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "systemd"]
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "systemd", "policykit-1"]
       },
       "rpm": {
-        "depends": ["webkit2gtk4.1", "gtk3", "systemd"]
+        "depends": ["webkit2gtk4.1", "gtk3", "systemd", "polkit"]
       }
     },
     "resources": [
+      "resources/*",
       "../installers/windows/install-argus.ps1",
       "../installers/linux/install-argus.sh",
       "../installers/linux/argus-agent.service"

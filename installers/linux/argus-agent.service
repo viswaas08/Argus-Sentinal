@@ -7,14 +7,16 @@ Wants=network-online.target
 Type=simple
 User=argus
 Group=argus
-ExecStart=/opt/argus-agent/argus-agent
+RuntimeDirectory=argus-agent
+RuntimeDirectoryMode=0750
+ExecStart=/opt/argus-agent/argus-agent --service-run
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/argus-agent /etc/argus-agent
+ReadWritePaths=/var/lib/argus-agent /etc/argus-agent /run/argus-agent
 
 [Install]
 WantedBy=multi-user.target
