@@ -18,6 +18,12 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
 };
 
+export const firebaseClientConfig = {
+  apiKey: firebaseConfig.apiKey,
+  projectId: firebaseConfig.projectId,
+  authDomain: firebaseConfig.authDomain,
+};
+
 export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey && firebaseConfig.projectId
 );
@@ -39,7 +45,20 @@ export async function signInEmail(email: string, password: string) {
 
 export async function signInGoogle() {
   if (!auth) throw new Error('Firebase Auth is not configured.');
-  return signInWithPopup(auth, new GoogleAuthProvider());
+  try {
+    return await signInWithPopup(auth, new GoogleAuthProvider());
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/popup-blocked'
+    ) {
+      throw new Error(
+        'Google popup sign-in is blocked or unsupported in this embedded desktop WebView. Please use Email & Password sign-in.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser() {

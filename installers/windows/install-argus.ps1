@@ -12,7 +12,8 @@ param(
   [string]$InstallDir = "$env:ProgramFiles\ArgusSentinel",
   [string]$Profile = "standard",
   [string]$CorrelationId = "",
-  [string]$ResultJsonPath = ""
+  [string]$ResultJsonPath = "",
+  [int]$ServiceStartTimeoutSeconds = 45
 )
 
 $ErrorActionPreference = "Stop"
@@ -155,9 +156,9 @@ try {
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
   New-Item -ItemType Directory -Force -Path $programDataDir | Out-Null
   New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-  icacls $programDataDir /grant "NT AUTHORITY\LocalService:(OI)(CI)F" /T /Q | Out-Null
-  icacls $logDir /grant "BUILTIN\Users:(OI)(CI)RX" /T /Q | Out-Null
-  Write-ArgusLog -Level "INFO" -Action "prepare_directories" -Status "ok" -Message "Prepared ProgramData directories and ACLs"
+  icacls $programDataDir /inheritance:r /grant "NT AUTHORITY\SYSTEM:(OI)(CI)F" /grant "BUILTIN\Administrators:(OI)(CI)F" /grant "NT AUTHORITY\LocalService:(OI)(CI)F" /T /Q | Out-Null
+  icacls $logDir /grant "NT AUTHORITY\LocalService:(OI)(CI)F" /grant "NT AUTHORITY\INTERACTIVE:(OI)(CI)M" /grant "BUILTIN\Users:(OI)(CI)RX" /T /Q | Out-Null
+  Write-ArgusLog -Level "INFO" -Action "prepare_directories" -Status "ok" -Message "Prepared ProgramData directories and least-privilege ACLs"
 
   $currentStage = "validate_source_binary"
   if (-not $LocalBinaryPath) {
@@ -249,9 +250,10 @@ try {
     throw "sc.exe start failed ($($startRes.ExitCode)): $($startRes.Stdout) $($startRes.Stderr)"
   }
 
+  $timeoutSec = [Math]::Min([Math]::Max($ServiceStartTimeoutSeconds, 15), 120)
   $running = $false
   $svc = $null
-  for ($i = 0; $i -lt 15; $i++) {
+  for ($i = 0; $i -lt $timeoutSec; $i++) {
     Start-Sleep -Seconds 1
     $svc = Get-Service -Name "ArgusHostAgent" -ErrorAction SilentlyContinue
     if ($svc -and $svc.Status -eq "Running") {
@@ -262,15 +264,25 @@ try {
   if (-not $running) {
     $stateText = if ($svc) { $svc.Status.ToString() } else { "Missing" }
     $qex = Invoke-ScCommand -ArgumentLine "queryex ArgusHostAgent"
-    $lastStdout = $qex.Stdout
-    throw "ArgusHostAgent did not reach Running state within 15s (state=$stateText): $($qex.Stdout)"
+    $scmEvents = ""
+    try {
+      $evts = Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager" } -MaxEvents 5 -ErrorAction SilentlyContinue
+      if ($evts) {
+        $scmEvents = ($evts | ForEach-Object { "$($_.TimeCreated): $($_.Id) $($_.Message)" }) -join " | "
+      }
+    } catch {}
+    $lastStdout = "$($qex.Stdout) $scmEvents".Trim()
+    throw "ArgusHostAgent did not reach Running state within ${timeoutSec}s (state=$stateText): $lastStdout"
   }
 
   Write-ArgusLog -Level "INFO" -Action "start_service" -Status "ok" -Message "ArgusHostAgent service is Running"
   Write-ResultAndExit -ExitCode 0 -Success $true -Stage "completed" -ErrorCode "0" -Message "ArgusHostAgent installed and running" -ActualBinaryPath $exePath -ServiceRegistered $true -ServiceRunning $true
 } catch {
   $errMsg = $_.Exception.Message
-  $errCode = if ($lastExitCode -ne 0) { "$lastExitCode" } elseif ($LASTEXITCODE) { "$LASTEXITCODE" } else { "1" }
+  $rawCode = if ($lastExitCode -ne 0) { $lastExitCode } elseif ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }
+  $exitInt = 1
+  if ([int]::TryParse("$rawCode", [ref]$exitInt) -and $exitInt -eq 0) { $exitInt = 1 }
+  $errCode = "$exitInt"
   Write-ArgusLog -Level "ERROR" -Action $currentStage -Status "failed" -Message $errMsg -ErrorCode $errCode
   $svcExists = $false
   $svcRunning = $false
@@ -279,5 +291,9 @@ try {
     $svcExists = [bool]$svcObj
     $svcRunning = $svcExists -and ($svcObj.Status -eq "Running")
   } catch {}
-  Write-ResultAndExit -ExitCode ([int]$errCode) -Success $false -Stage $currentStage -ErrorCode $errCode -Message $errMsg -ActualBinaryPath (if (Test-Path $exePath) { $exePath } else { "" }) -ServiceRegistered $svcExists -ServiceRunning $svcRunning -CorrectiveAction "Inspect $installerLog (stage=$currentStage, code=$errCode) and retry installation."
+  $actualBinPath = ""
+  try {
+    if (Test-Path $exePath) { $actualBinPath = $exePath }
+  } catch {}
+  Write-ResultAndExit -ExitCode $exitInt -Success $false -Stage $currentStage -ErrorCode $errCode -Message $errMsg -ActualBinaryPath $actualBinPath -ServiceRegistered $svcExists -ServiceRunning $svcRunning -CorrectiveAction "Inspect $installerLog (stage=$currentStage, code=$errCode) and retry installation."
 }

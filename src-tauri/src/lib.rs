@@ -6,6 +6,21 @@ use std::path::PathBuf;
 use std::process::Command;
 use tauri::Manager;
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+fn background_cmd(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemInfo {
@@ -44,6 +59,7 @@ const ALLOWED_IPC_OPS: &[&str] = &[
     "test_integration",
     "configure_integration",
     "disconnect_integration",
+    "claim_enrollment",
     "get_agent_diagnostics",
     "check_updates",
     "request_safe_service_restart",
@@ -83,7 +99,7 @@ fn detect_system() -> SystemInfo {
         .unwrap_or_else(|_| "unknown-host".to_string());
 
     #[cfg(target_os = "windows")]
-    let webview2_available = Command::new("reg")
+    let webview2_available = background_cmd("reg")
         .args([
             "query",
             r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
@@ -93,7 +109,7 @@ fn detect_system() -> SystemInfo {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-        || Command::new("reg")
+        || background_cmd("reg")
             .args([
                 "query",
                 r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
@@ -127,7 +143,7 @@ fn detect_system() -> SystemInfo {
 }
 
 fn get_installed_agent_version(binary_path: &str) -> String {
-    match Command::new(binary_path).arg("--version").output() {
+    match background_cmd(binary_path).arg("--version").output() {
         Ok(out) if out.status.success() => {
             let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
             raw.split_whitespace()
@@ -284,7 +300,7 @@ where
 fn check_host_service() -> ServiceStatus {
     #[cfg(target_os = "windows")]
     let status = {
-        let out = Command::new("sc.exe").args(["query", "ArgusHostAgent"]).output();
+        let out = background_cmd("sc.exe").args(["query", "ArgusHostAgent"]).output();
         match out {
             Ok(o) if o.status.success() => {
                 let text = String::from_utf8_lossy(&o.stdout);
@@ -464,7 +480,7 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
             ps_script_args,
             ps_script_args.replace('\'', "''")
         );
-        let output = Command::new("powershell.exe")
+        let output = background_cmd("powershell.exe")
             .args(["-NoProfile", "-Command", &ps_wrapper])
             .output()
             .map_err(|e| {
@@ -589,7 +605,11 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
         .ok_or_else(|| "Missing bundled Linux install-argus.sh".to_string())?;
         let binary = resolve_resource(
             &resource_dir,
-            &["resources/argus-agent", "argus-agent"],
+            &[
+                "resources/argus-agent",
+                "argus-agent",
+                "_up_/src-tauri/resources/argus-agent",
+            ],
         )
         .ok_or_else(|| "Missing bundled argus-agent binary".to_string())?;
 
@@ -605,7 +625,20 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
         if !status.success() {
             return Err("Elevated Linux service installation did not complete".to_string());
         }
-        Ok(check_host_service())
+        let svc = check_host_service();
+        if !svc.installed || !svc.running {
+            return Err(format!("argus-agent.service did not reach active state: {}", svc.message));
+        }
+        let ipc_check = retry_with_backoff(10, std::time::Duration::from_millis(500), |_| {
+            invoke_host_ipc(IpcRequest {
+                operation: "get_service_status".to_string(),
+                params: serde_json::json!({}),
+            })
+        });
+        if let Err(ipc_err) = ipc_check {
+            return Err(format!("Linux service is active but IPC remained unavailable: {}", ipc_err));
+        }
+        Ok(svc)
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]

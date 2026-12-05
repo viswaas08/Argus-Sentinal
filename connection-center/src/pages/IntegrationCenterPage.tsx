@@ -72,9 +72,14 @@ export function IntegrationCenterPage({ machine }: { machine: RegisteredMachineI
       connector: selectedConnector,
       target: target.trim(),
     });
-    if (res.ok) {
+    const innerOk = (res.data as { ok?: boolean } | undefined)?.ok;
+    const innerErr = (res.data as { error?: string } | undefined)?.error;
+    if (res.ok && innerOk !== false) {
       setTested(true);
       setStatusMsg(`Connection tested for ${selectedConnector} (${target.trim()}). Ready for approval.`);
+    } else {
+      setTested(false);
+      setStatusMsg(innerErr || res.error || `Connection test failed for ${selectedConnector}.`);
     }
   };
 
@@ -91,11 +96,15 @@ export function IntegrationCenterPage({ machine }: { machine: RegisteredMachineI
         CONNECTOR_CATALOG.find((c) => c.id === selectedConnector)?.capabilities || [],
     };
 
-    await invokeHostIpc('configure_integration', {
+    const configRes = await invokeHostIpc('configure_integration', {
       integrationId: id,
       connector: selectedConnector,
       target: target.trim(),
     });
+    if (!configRes.ok) {
+      setStatusMsg(configRes.error || 'Host Agent rejected integration configuration.');
+      return;
+    }
 
     if (db) {
       await setDoc(doc(db, 'organizations', machine.orgId, 'integrations', id), {

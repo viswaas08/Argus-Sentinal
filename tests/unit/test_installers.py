@@ -29,9 +29,14 @@ def test_linux_installer_and_systemd_hardening():
 def test_platform_specific_pyinstaller_specs():
     win_spec = (ROOT / "installers" / "windows" / "argus_agent.spec").read_text(encoding="utf-8")
     linux_spec = (ROOT / "installers" / "linux" / "argus_agent_linux.spec").read_text(encoding="utf-8")
-    assert "cli.py" in win_spec and "collect_submodules('argus_agent')" in win_spec
+    for spec in (win_spec, linux_spec):
+        assert "cli.py" in spec
+        assert "collect_submodules('argus_agent')" in spec
+        assert "collect_submodules('pydantic_core')" in spec
+        assert "collect_dynamic_libs('pydantic_core')" in spec
+        assert "collect_data_files('certifi')" in spec
+        assert "upx=False" in spec
     assert "win32serviceutil" in win_spec
-    assert "cli.py" in linux_spec and "collect_submodules('argus_agent')" in linux_spec
     assert "excludes=['win32serviceutil'" in linux_spec
 
 

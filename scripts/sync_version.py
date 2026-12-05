@@ -35,11 +35,19 @@ def read_component_versions(repo_root: Path = REPO_ROOT) -> Dict[str, str]:
     if not agent_match:
         raise ValueError("Could not locate __version__ in host_agent/argus_agent/__init__.py")
 
+    pyproject_text = (repo_root / "host_agent" / "pyproject.toml").read_text(encoding="utf-8")
+    if 'attr = "argus_agent.__version__"' in pyproject_text:
+        pyproject_ver = agent_match.group(1)
+    else:
+        pm = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject_text)
+        pyproject_ver = pm.group(1) if pm else ""
+
     return {
         "src-tauri/tauri.conf.json": str(tauri_conf.get("version", "")),
         "src-tauri/Cargo.toml": cargo_match.group(1),
         "connection-center/package.json": str(cc_pkg.get("version", "")),
         "host_agent/argus_agent/__init__.py": agent_match.group(1),
+        "host_agent/pyproject.toml": pyproject_ver,
     }
 
 

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { collection, collectionGroup, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
+import { collection, collectionGroup, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { KeyRound, CheckCircle2, Building2 } from 'lucide-react';
-import { auth, db, isFirebaseConfigured, signInEmail, signInGoogle } from '../services/firebase';
+import { auth, db, firebaseClientConfig, isFirebaseConfigured, signInEmail, signInGoogle } from '../services/firebase';
 import { invokeHostIpc, type SystemInfo } from '../services/tauriBridge';
 
 export type MachineEnvironment = 'Development' | 'Testing' | 'Staging' | 'Production';
@@ -125,11 +125,40 @@ export function RegistrationPage({
         createdByUid: signedInUid,
       });
 
-      await invokeHostIpc('get_registration_status', {
+      const claimRes = await invokeHostIpc('claim_enrollment', {
+        token: rawToken,
+        orgId: selectedOrgId,
+        enrollmentId,
+        projectId: firebaseClientConfig.projectId,
+        apiKey: firebaseClientConfig.apiKey,
+        profile: environment,
+      });
+
+      const claimData = (claimRes.data || {}) as { claimed?: boolean; agentId?: string };
+      if (!claimRes.ok || claimData.claimed !== true) {
+        try {
+          await updateDoc(doc(db, 'organizations', selectedOrgId, 'enrollments', enrollmentId), {
+            status: 'failed',
+          });
+        } catch {
+          // Best-effort rollback of unclaimed enrollment
+        }
+        throw new Error(
+          claimRes.error || 'Local Host Agent failed to claim enrollment credentials.'
+        );
+      }
+
+      const verifyRes = await invokeHostIpc('get_registration_status', {
         orgId: selectedOrgId,
         agentId,
         environment,
       });
+      const verifyData = (verifyRes.data || {}) as { registered?: boolean; agentId?: string };
+      if (!verifyRes.ok || !verifyData.registered) {
+        throw new Error(
+          verifyRes.error || 'Host Agent claimed token but did not report registered state.'
+        );
+      }
 
       await setDoc(doc(collection(db, 'organizations', selectedOrgId, 'audit_logs')), {
         orgId: selectedOrgId,

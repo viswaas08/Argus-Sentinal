@@ -37,6 +37,32 @@ def validate_enrollment_record(
         raise EnrollmentError("Invalid enrollment token")
 
 
+_ALLOWED_ENROLLMENT_FIELDS = (
+    "enrollmentId",
+    "orgId",
+    "agentId",
+    "tokenHash",
+    "createdAt",
+    "expiresAt",
+    "createdByUid",
+)
+
+
+def build_claimed_enrollment_payload(
+    enrollment: Dict[str, Any],
+    claimed_by_uid: str,
+    claimed_at: str,
+) -> Dict[str, Any]:
+    """Construct canonical allowlisted enrollment claim payload without Firestore SDK metadata."""
+    payload: Dict[str, Any] = {
+        k: enrollment[k] for k in _ALLOWED_ENROLLMENT_FIELDS if k in enrollment and enrollment[k] is not None
+    }
+    payload["status"] = "claimed"
+    payload["claimedByUid"] = claimed_by_uid
+    payload["claimedAt"] = claimed_at
+    return payload
+
+
 def claim_enrollment(
     project_id: str,
     api_key: str,
@@ -64,18 +90,12 @@ def claim_enrollment(
     update_time = enrollment.get("updateTime")
     precondition = {"updateTime": update_time} if update_time else {"exists": True}
 
+    claimed_payload = build_claimed_enrollment_payload(enrollment, uid, now_iso)
     writes = [
         {
             "update": {
                 "name": f"{doc_prefix}/{enrollment_path}",
-                "fields": encode_fields(
-                    {
-                        **enrollment,
-                        "status": "claimed",
-                        "claimedByUid": uid,
-                        "claimedAt": now_iso,
-                    }
-                ),
+                "fields": encode_fields(claimed_payload),
             },
             "currentDocument": precondition,
         },
@@ -89,10 +109,11 @@ def claim_enrollment(
                         "boundUid": uid,
                         "status": "active",
                         "enrolledAt": now_iso,
+                        "enrollmentId": enrollment_id,
                     }
                 ),
             },
-            "updateMask": {"fieldPaths": ["boundUid", "status", "enrolledAt"]},
+            "updateMask": {"fieldPaths": ["boundUid", "status", "enrolledAt", "enrollmentId"]},
         },
     ]
 

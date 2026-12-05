@@ -3,6 +3,10 @@ set -euo pipefail
 
 LOCAL_BINARY=""
 ENROLLMENT_CODE=""
+ORG_ID=""
+ENROLLMENT_ID=""
+PROJECT_ID=""
+API_KEY=""
 RELEASE_URL=""
 EXPECTED_SHA256=""
 INSTALL_DIR="/opt/argus-agent"
@@ -14,6 +18,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --local-binary) LOCAL_BINARY="$2"; shift 2 ;;
     --enrollment-code) ENROLLMENT_CODE="$2"; shift 2 ;;
+    --org-id) ORG_ID="$2"; shift 2 ;;
+    --enrollment-id) ENROLLMENT_ID="$2"; shift 2 ;;
+    --project-id) PROJECT_ID="$2"; shift 2 ;;
+    --api-key) API_KEY="$2"; shift 2 ;;
     --release-url) RELEASE_URL="$2"; shift 2 ;;
     --sha256) EXPECTED_SHA256="$2"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -62,14 +70,26 @@ else
   exit 1
 fi
 
+"$INSTALL_DIR/argus-agent" --version
+"$INSTALL_DIR/argus-agent" --health >/dev/null
+
 chown -R argus:argus "$DATA_DIR" "$CONFIG_DIR"
 chmod 0750 "$CONFIG_DIR" "$DATA_DIR"
 
 if [[ -n "$ENROLLMENT_CODE" ]]; then
-  su -s /bin/sh argus -c "$INSTALL_DIR/argus-agent --enroll '$ENROLLMENT_CODE'"
+  if [[ -z "$ORG_ID" || -z "$ENROLLMENT_ID" || -z "$PROJECT_ID" || -z "$API_KEY" ]]; then
+    echo "Error: --enrollment-code requires --org-id, --enrollment-id, --project-id, and --api-key." >&2
+    exit 2
+  fi
+  su -s /bin/sh argus -c "$INSTALL_DIR/argus-agent --enroll '$ENROLLMENT_CODE' --org-id '$ORG_ID' --enrollment-id '$ENROLLMENT_ID' --project-id '$PROJECT_ID' --api-key '$API_KEY'"
 fi
 
-install -m 0644 "$SCRIPT_DIR/argus-agent.service" /etc/systemd/system/argus-agent.service
+UNIT_FILE="$SCRIPT_DIR/argus-agent.service"
+if [[ ! -f "$UNIT_FILE" ]]; then
+  echo "Error: missing systemd unit file at $UNIT_FILE" >&2
+  exit 1
+fi
+install -m 0644 "$UNIT_FILE" /etc/systemd/system/argus-agent.service
 systemctl daemon-reload
 systemctl enable argus-agent.service
 systemctl restart argus-agent.service

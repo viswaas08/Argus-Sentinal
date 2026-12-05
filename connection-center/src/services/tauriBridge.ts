@@ -106,10 +106,18 @@ export async function installHostService(): Promise<ServiceStatus> {
   return tauriInvoke<ServiceStatus>('install_host_service');
 }
 
+export interface HostIpcResponse {
+  ok?: boolean;
+  operation?: string;
+  data?: Record<string, unknown>;
+  error?: string;
+  [key: string]: unknown;
+}
+
 export async function invokeHostIpc(
   operation: string,
   params: Record<string, unknown> = {}
-): Promise<Record<string, unknown>> {
+): Promise<HostIpcResponse> {
   if (!isTauriEnv()) {
     return {
       ok: false,
@@ -117,7 +125,7 @@ export async function invokeHostIpc(
       error: 'UNAVAILABLE: Connection Center desktop runtime is required for local IPC.',
     };
   }
-  return tauriInvoke<Record<string, unknown>>('invoke_host_ipc', {
+  return tauriInvoke<HostIpcResponse>('invoke_host_ipc', {
     req: { operation, params },
   });
 }

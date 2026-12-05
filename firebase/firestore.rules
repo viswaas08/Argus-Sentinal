@@ -151,7 +151,22 @@ service cloud.firestore {
            ]) &&
            request.resource.data.orgId == resource.data.orgId &&
            request.resource.data.boundUid == resource.data.boundUid &&
-           request.resource.data.status == resource.data.status);
+           request.resource.data.status == resource.data.status) ||
+          // Atomic self-binding during single-use enrollment claim
+          (isSignedIn() &&
+           resource.data.status == 'pending' &&
+           resource.data.boundUid == null &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'boundUid', 'status', 'enrolledAt', 'enrollmentId'
+           ]) &&
+           request.resource.data.boundUid == request.auth.uid &&
+           request.resource.data.status == 'active' &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.agentId == resource.data.agentId &&
+           exists(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)) &&
+           getAfter(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)).data.claimedByUid == request.auth.uid &&
+           getAfter(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)).data.status == 'claimed' &&
+           getAfter(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)).data.agentId == agentId);
         allow delete: if false;
       }
 
@@ -165,6 +180,9 @@ service cloud.firestore {
           (isSignedIn() &&
            resource.data.status == 'pending' &&
            resource.data.expiresAt > request.time &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'status', 'claimedByUid', 'claimedAt'
+           ]) &&
            request.resource.data.status == 'claimed' &&
            request.resource.data.claimedByUid == request.auth.uid &&
            request.resource.data.tokenHash == resource.data.tokenHash &&

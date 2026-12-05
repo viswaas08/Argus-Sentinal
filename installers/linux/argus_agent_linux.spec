@@ -1,23 +1,36 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 block_cipher = None
 
-hidden_imports = collect_submodules('argus_agent') + [
-    'pydantic',
-    'psutil',
-    'requests',
-]
+hidden_imports = (
+    collect_submodules('argus_agent')
+    + collect_submodules('pydantic')
+    + collect_submodules('pydantic_core')
+    + collect_submodules('urllib3')
+    + collect_submodules('charset_normalizer')
+    + collect_submodules('idna')
+    + [
+        'annotated_types',
+        'typing_extensions',
+        'certifi',
+        'psutil',
+        'requests',
+    ]
+)
+
+binaries = collect_dynamic_libs('pydantic_core')
+datas = collect_data_files('certifi')
 
 a = Analysis(
     ['../../host_agent/argus_agent/cli.py'],
     pathex=['../../host_agent'],
-    binaries=[],
-    datas=[],
+    binaries=binaries,
+    datas=datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=['win32serviceutil', 'win32service', 'win32event', 'servicemanager'],
+    excludes=['win32serviceutil', 'win32service', 'win32event', 'servicemanager', 'tkinter', 'matplotlib', 'numpy', 'scipy', 'sklearn', 'pytest'],
     cipher=block_cipher,
     noarchive=False,
 )
@@ -33,6 +46,6 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=True,
 )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import platform
 import signal
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Callable
@@ -33,27 +34,31 @@ def run_agent_loop(
     cred_store = CredentialStore(cfg.data_dir / "credentials.json")
     queue = OfflineQueue(cfg.data_dir / "telemetry.db", max_rows=cfg.offline_queue_max_rows)
     collector = SystemCollector()
+    reload_event = threading.Event()
 
-    creds = cred_store.load()
-    if creds:
-        cfg.agent_id = cfg.agent_id or creds.get("agentId", "")
-        cfg.org_id = cfg.org_id or creds.get("orgId", "")
+    def _refresh_runtime() -> tuple[AgentConfig, dict | None, FirebaseAuthClient | None, FirestoreRestClient | None]:
+        latest_cfg = cfg if config is not None and (cfg.data_dir / "agent.json").exists() is False else load_agent_config(cfg.data_dir)
+        latest_creds = cred_store.load()
+        if latest_creds:
+            latest_cfg.agent_id = latest_cfg.agent_id or latest_creds.get("agentId", "")
+            latest_cfg.org_id = latest_cfg.org_id or latest_creds.get("orgId", "")
+        ready = is_enrolled_config_valid(latest_cfg, latest_creds)
+        ac = FirebaseAuthClient(latest_cfg.firebase_api_key) if latest_cfg.firebase_api_key else None
+        fc = (
+            FirestoreRestClient(latest_cfg.firebase_project_id, latest_creds.get("idToken", "") if latest_creds else "")
+            if ready
+            else None
+        )
+        return latest_cfg, latest_creds, ac, fc
 
-    enrolled_ready = is_enrolled_config_valid(cfg, creds)
-    if not enrolled_ready:
+    cfg, creds, auth_client, fs_client = _refresh_runtime()
+    if not fs_client:
         logger.info("Agent is running in un-enrolled standby mode (awaiting Connection Center enrollment).")
-
-    auth_client = FirebaseAuthClient(cfg.firebase_api_key) if cfg.firebase_api_key else None
-    fs_client = (
-        FirestoreRestClient(cfg.firebase_project_id, creds.get("idToken", "") if creds else "")
-        if enrolled_ready
-        else None
-    )
 
     try:
         from argus_agent.ipc.server import start_ipc_server_thread
 
-        start_ipc_server_thread(cfg, lambda: bool(stop_check and stop_check()))
+        start_ipc_server_thread(cfg, lambda: bool(stop_check and stop_check()), reload_event=reload_event)
     except Exception as exc:
         logger.warning("Local IPC server could not start: %s", exc)
 
@@ -63,6 +68,16 @@ def run_agent_loop(
     last_cmd = 0.0
 
     while not (stop_check and stop_check()):
+        if reload_event.is_set():
+            reload_event.clear()
+            cfg, creds, auth_client, fs_client = _refresh_runtime()
+            slog.log(
+                "host-agent",
+                "INFO",
+                "host-agent",
+                "config_reload",
+                f"Reloaded agent configuration and credentials (enrolled={bool(fs_client)})",
+            )
         now = time.monotonic()
         ts_iso = datetime.now(timezone.utc).isoformat()
 

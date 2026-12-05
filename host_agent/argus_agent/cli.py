@@ -105,6 +105,17 @@ def cli_main(argv: list[str] | None = None) -> int:
                 servicemanager.PrepareToHostSingle(ArgusWindowsService)
                 servicemanager.StartServiceCtrlDispatcher()
                 return 0
+            slog.log(
+                "host-agent",
+                "ERROR",
+                "windows-service",
+                "scm_dispatch",
+                "pywin32 is unavailable; cannot run Windows Service Control Manager dispatcher",
+                status="failed",
+                error_code="PYWIN32_MISSING",
+            )
+            print("Error: pywin32 is required for --service-run on Windows.", file=sys.stderr)
+            return 1
         except Exception as exc:
             err_str = str(exc)
             # 1063 = ERROR_FAILED_SERVICE_CONTROLLER_CONNECT (invoked from interactive console, not SCM)
