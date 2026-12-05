@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTenant } from '../contexts/TenantContext';
 import { db, isFirebaseConfigured } from '../lib/firebase';
 import { deriveAgentStatus } from '../lib/agentStatus';
+import { LatestReleaseTile } from '../components/LatestReleaseTile';
 
 async function sha256Hex(input: string): Promise<string> {
   const encoded = new TextEncoder().encode(input);
@@ -133,6 +134,7 @@ export function AgentsPage() {
 
   return (
     <div className="space-y-6">
+      <LatestReleaseTile />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">Agent Management</h1>

@@ -5,6 +5,7 @@ import { Activity, AlertTriangle, Bot, CheckCircle2, Cpu, Plus, Plug, Users } fr
 import { useTenant } from '../contexts/TenantContext';
 import { db, isFirebaseConfigured } from '../lib/firebase';
 import { deriveAgentStatus } from '../lib/agentStatus';
+import { LatestReleaseTile } from '../components/LatestReleaseTile';
 
 export function OverviewPage() {
   const { activeWorkspace, loading: wsLoading, registerListener } = useTenant();
@@ -153,6 +154,8 @@ export function OverviewPage() {
           to="/app/recovery"
         />
       </div>
+
+      <LatestReleaseTile />
 
       {agents.length === 0 ? (
         <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6">
