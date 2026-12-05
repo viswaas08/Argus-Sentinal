@@ -23,6 +23,18 @@ impl Default for LogConfig {
 }
 
 pub fn default_log_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var("ARGUS_LOG_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(data_dir) = std::env::var("ARGUS_DATA_DIR") {
+        let trimmed = data_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("logs");
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
@@ -32,6 +44,24 @@ pub fn default_log_dir() -> PathBuf {
     {
         PathBuf::from("/var/lib/argus-agent/logs")
     }
+}
+
+pub fn ensure_log_dir_initialized() -> Result<PathBuf, String> {
+    let dir = default_log_dir();
+    if let Ok(meta) = fs::symlink_metadata(&dir) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Refusing symlinked log directory: {}", dir.display()));
+        }
+    }
+    fs::create_dir_all(&dir).map_err(|e| {
+        format!(
+            "Failed to create log directory '{}' (os_error={:?}): {}",
+            dir.display(),
+            e.raw_os_error(),
+            e
+        )
+    })?;
+    Ok(dir)
 }
 
 fn config_path() -> PathBuf {
@@ -108,10 +138,13 @@ pub fn write_event(
     if !cfg.enabled || level_rank(level) < level_rank(&cfg.level) {
         return;
     }
-    let dir = default_log_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+    let dir = match ensure_log_dir_initialized() {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("[argus-log-fallback] corr={} {}", correlation_id, redact_text(&err));
+            return;
+        }
+    };
     let filename = match stream {
         "connection-center" => "connection-center.log",
         "installer" => "installer.log",
@@ -133,12 +166,44 @@ pub fn write_event(
     if let Some(code) = error_code {
         entry["errorCode"] = serde_json::Value::String(code.to_string());
     }
+    let target_path = dir.join(filename);
+    if fs::symlink_metadata(&target_path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        eprintln!(
+            "[argus-log-fallback] corr={} Refusing symlinked log file {}",
+            correlation_id,
+            target_path.display()
+        );
+        return;
+    }
     let line = format!("{}\n", entry);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(dir.join(filename)) {
-        let _ = f.write_all(line.as_bytes());
+    match OpenOptions::new().create(true).append(true).open(&target_path) {
+        Ok(mut f) => {
+            if let Err(e) = f.write_all(line.as_bytes()) {
+                eprintln!(
+                    "[argus-log-fallback] corr={} op=write path={} os_error={:?} err={}",
+                    correlation_id,
+                    target_path.display(),
+                    e.raw_os_error(),
+                    e
+                );
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "[argus-log-fallback] corr={} op=open path={} os_error={:?} err={}",
+                correlation_id,
+                target_path.display(),
+                e.raw_os_error(),
+                e
+            );
+        }
     }
     if level.eq_ignore_ascii_case("ERROR") && filename != "errors.log" {
-        if let Ok(mut ef) = OpenOptions::new().create(true).append(true).open(dir.join("errors.log")) {
+        let err_path = dir.join("errors.log");
+        if let Ok(mut ef) = OpenOptions::new().create(true).append(true).open(&err_path) {
             let _ = ef.write_all(line.as_bytes());
         }
     }
@@ -234,4 +299,21 @@ pub fn clear_all_logs() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_log_dir_creates_missing_directory() {
+        let tmp = std::env::temp_dir().join(format!("argus-log-test-{}", iso_now()));
+        let nested = tmp.join("sub").join("logs");
+        std::env::set_var("ARGUS_LOG_DIR", &nested);
+        let created = ensure_log_dir_initialized().unwrap();
+        assert_eq!(created, nested);
+        assert!(nested.is_dir());
+        std::env::remove_var("ARGUS_LOG_DIR");
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

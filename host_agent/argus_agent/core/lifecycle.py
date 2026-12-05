@@ -14,7 +14,7 @@ from argus_agent.collectors.db_collector import check_databases
 from argus_agent.collectors.system_collector import SystemCollector
 from argus_agent.communication.firestore_client import FirestoreRestClient
 from argus_agent.core.config import AgentConfig, is_enrolled_config_valid, load_agent_config
-from argus_agent.core.logging_system import StructuredLogger
+from argus_agent.core.logging_system import StructuredLogger, resolve_log_dir
 from argus_agent.recovery.executor import execute_approved_command
 from argus_agent.security.credentials import CredentialStore
 from argus_agent.storage.offline_queue import OfflineQueue
@@ -29,8 +29,9 @@ def run_agent_loop(
     stop_check: Callable[[], bool] | None = None,
 ) -> None:
     cfg = config or load_agent_config()
-    slog = StructuredLogger(cfg.data_dir / "logs")
-    slog.log("host-agent", "INFO", "host-agent", "service_startup", f"Starting Host Agent loop (data_dir={cfg.data_dir})")
+    slog = StructuredLogger(resolve_log_dir(cfg.data_dir))
+    slog.ensure_initialized()
+    slog.log("host-agent", "INFO", "host-agent", "service_startup", f"Starting Host Agent loop (data_dir={cfg.data_dir}, log_dir={slog.log_dir})")
     cred_store = CredentialStore(cfg.data_dir / "credentials.json")
     queue = OfflineQueue(cfg.data_dir / "telemetry.db", max_rows=cfg.offline_queue_max_rows)
     collector = SystemCollector()
@@ -55,10 +56,12 @@ def run_agent_loop(
     if not fs_client:
         logger.info("Agent is running in un-enrolled standby mode (awaiting Connection Center enrollment).")
 
+    ipc_mgr = None
     try:
         from argus_agent.ipc.server import start_ipc_server_thread
 
-        start_ipc_server_thread(cfg, lambda: bool(stop_check and stop_check()), reload_event=reload_event)
+        ipc_mgr = start_ipc_server_thread(cfg, lambda: bool(stop_check and stop_check()), reload_event=reload_event)
+        ipc_mgr.wait_ready(timeout=5.0)
     except Exception as exc:
         logger.warning("Local IPC server could not start: %s", exc)
 
@@ -156,6 +159,9 @@ def run_agent_loop(
                         pass
 
         time.sleep(1.0)
+
+    if ipc_mgr is not None:
+        ipc_mgr.join(timeout=5.0)
 
 
 def main() -> None:

@@ -60,3 +60,112 @@ def test_default_ipc_router_handles_all_allowlisted_ops():
     for op in ["get_service_status", "get_machine_information", "get_registration_status", "list_integrations", "check_updates"]:
         out = json.loads(router.handle_raw(json.dumps({"operation": op, "auth_token": token, "params": {}})))
         assert out["ok"] is True, f"{op} failed: {out}"
+
+
+def test_ipc_length_prefix_framing_partial_reads_and_bounds():
+    import io
+    from argus_agent.ipc.server import MAX_IPC_FRAME_BYTES, encode_ipc_frame, read_ipc_frame
+
+    msg = '{"protocolVersion":"1.0","requestId":"r1","operation":"get_service_status","auth_token":"12345678"}'
+    framed = encode_ipc_frame(msg)
+    # Simulate partial chunked reader reading 1 byte at a time
+    stream2 = io.BytesIO(framed)
+
+    def _chunked(n: int) -> bytes:
+        out = bytearray()
+        while len(out) < n:
+            b = stream2.read(1)
+            if not b:
+                break
+            out.extend(b)
+        return bytes(out)
+
+    assert read_ipc_frame(_chunked).decode("utf-8") == msg
+
+    with pytest.raises(ValueError):
+        encode_ipc_frame("x" * (MAX_IPC_FRAME_BYTES + 1))
+
+
+def test_ipc_rejects_unsupported_protocol_version_and_echoes_request_id():
+    token = "test-ipc-token-123456"
+    router = LocalIpcRouter(token)
+    router.register("get_service_status", lambda _p: {"running": True})
+
+    bad = json.loads(
+        router.handle_raw(
+            json.dumps(
+                {
+                    "protocolVersion": "2.0",
+                    "requestId": "req-99",
+                    "correlationId": "corr-99",
+                    "operation": "get_service_status",
+                    "auth_token": token,
+                    "params": {},
+                }
+            )
+        )
+    )
+    assert bad["ok"] is False
+    assert bad["requestId"] == "req-99"
+    assert "Unsupported protocol version" in bad["error"]
+
+    good = json.loads(
+        router.handle_raw(
+            json.dumps(
+                {
+                    "protocolVersion": "1.0",
+                    "requestId": "req-100",
+                    "correlationId": "corr-100",
+                    "operation": "get_service_status",
+                    "auth_token": token,
+                    "params": {},
+                }
+            )
+        )
+    )
+    assert good["ok"] is True
+    assert good["protocolVersion"] == "1.0"
+    assert good["requestId"] == "req-100"
+    assert good["correlationId"] == "corr-100"
+
+
+def test_connect_named_pipe_overlapped_treats_error_pipe_connected_as_success():
+    from argus_agent.ipc.server import ERROR_PIPE_CONNECTED, _connect_named_pipe_overlapped
+
+    class FakePyWinError(Exception):
+        def __init__(self, winerror: int) -> None:
+            self.winerror = winerror
+
+    class FakePyWinTypes:
+        error = FakePyWinError
+
+    class FakeWin32Pipe:
+        @staticmethod
+        def ConnectNamedPipe(_h, _ov):
+            raise FakePyWinError(ERROR_PIPE_CONNECTED)
+
+    class FakeWin32Event:
+        WAIT_OBJECT_0 = 0
+
+        @staticmethod
+        def ResetEvent(_ev):
+            return None
+
+        @staticmethod
+        def WaitForSingleObject(_ev, _ms):
+            return 0
+
+    class FakeWin32File:
+        @staticmethod
+        def CancelIo(_h):
+            return None
+
+    class FakeOv:
+        hEvent = 1
+
+    assert (
+        _connect_named_pipe_overlapped(
+            1, FakeOv(), lambda: False, FakeWin32Pipe, FakeWin32Event, FakeWin32File, FakePyWinTypes
+        )
+        is True
+    )

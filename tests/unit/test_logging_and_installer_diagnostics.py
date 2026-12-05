@@ -107,3 +107,47 @@ def test_install_ps1_fixes_1639_quoting_and_utf8_bom():
     assert "UTF8Encoding]::new($false)" in ps1
     assert "Build-ScCreateArgumentLine" in ps1
     assert "sc.exe qc ArgusHostAgent" in ps1 or 'ArgumentLine "qc ArgusHostAgent"' in ps1
+
+
+def test_resolve_log_dir_and_explicit_initialization(monkeypatch, tmp_path: Path):
+    from argus_agent.core.logging_system import default_log_dir, resolve_log_dir
+
+    custom_data = tmp_path / "custom-data"
+    monkeypatch.delenv("ARGUS_LOG_DIR", raising=False)
+    monkeypatch.setenv("ARGUS_DATA_DIR", str(custom_data))
+    assert resolve_log_dir() == custom_data / "logs"
+    assert default_log_dir() == custom_data / "logs"
+
+    custom_logs = tmp_path / "override-logs"
+    monkeypatch.setenv("ARGUS_LOG_DIR", str(custom_logs))
+    assert resolve_log_dir(custom_data) == custom_logs
+
+    logger = StructuredLogger(tmp_path / "nested" / "ArgusSentinel" / "logs")
+    ok, err = logger.ensure_initialized(correlation_id="corr-init-1")
+    assert ok is True
+    assert err is None
+    assert logger.log_dir.is_dir()
+
+
+def test_logging_failure_records_last_error_and_redacts_fallback(capsys, tmp_path: Path):
+    blocking_file = tmp_path / "not-a-dir"
+    blocking_file.write_text("file", encoding="utf-8")
+
+    bad_logger = StructuredLogger(blocking_file / "logs")
+    ok, err = bad_logger.ensure_initialized(correlation_id="corr-bad-dir")
+    assert ok is False
+    assert err is not None
+    assert "corr-bad-dir" in err
+    assert bad_logger.last_error == err
+
+    bad_logger.log(
+        "ipc",
+        "ERROR",
+        "ipc-server",
+        "auth_check",
+        "Failed with SNT1.topsecrettoken123",
+        correlation_id="corr-bad-write",
+    )
+    stderr_out = capsys.readouterr().err
+    assert "corr-bad-write" in stderr_out
+    assert "topsecrettoken123" not in stderr_out

@@ -569,23 +569,50 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
             .to_string());
         }
 
-        // Bounded retry for Named Pipe initialization after service startup
-        let ipc_check = retry_with_backoff(10, std::time::Duration::from_millis(500), |_| {
-            invoke_host_ipc(IpcRequest {
-                operation: "get_service_status".to_string(),
-                params: serde_json::json!({}),
-            })
+        // Bounded transient-only retry with 30s deadline for PyInstaller cold-start & Named Pipe init
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ipc_check = retry_transient_ipc(30, std::time::Duration::from_millis(1000), Some(deadline), |_attempt| {
+            invoke_host_ipc_inner(
+                IpcRequest {
+                    operation: "get_service_status".to_string(),
+                    params: serde_json::json!({}),
+                },
+                &corr_id,
+            )
         });
-        if let Err(ipc_err) = ipc_check {
+        if let Err((ipc_err, attempts)) = ipc_check {
+            let live_svc = check_host_service();
+            let action = match ipc_err.kind.as_str() {
+                "access_denied" => "Named Pipe access was denied (OS error 5). Verify ArgusHostAgent pipe ACLs and run Connection Center as an interactive desktop user or Administrator.",
+                "unsupported_protocol" | "malformed_response" | "request_id_mismatch" => "Host Agent IPC protocol mismatch detected. Verify bundled argus-agent.exe version matches Connection Center.",
+                "auth_failed" => "IPC authentication token mismatch. Restart ArgusHostAgent or inspect C:\\ProgramData\\ArgusSentinel\\ipc_token permissions.",
+                _ if !live_svc.running => "ArgusHostAgent stopped during startup. Inspect C:\\ProgramData\\ArgusSentinel\\logs\\host-agent.log and Windows Event Log.",
+                _ => "Named Pipe did not become ready within 30s. Inspect C:\\ProgramData\\ArgusSentinel\\logs\\ipc.log and host-agent.log.",
+            };
+            let ipc_log_path = logging::default_log_dir().join("ipc.log");
+            let log_exists = ipc_log_path.is_file();
+            let diag_log_field = if log_exists {
+                ipc_log_path.to_string_lossy().to_string()
+            } else {
+                format!("{} (not yet created; use Diagnostics & Logs export if unavailable)", ipc_log_path.to_string_lossy())
+            };
             return Err(serde_json::json!({
                 "correlationId": corr_id,
                 "failureClass": "ipc_initialization",
                 "failedStage": "ipc_initialization",
-                "serviceRegistered": true,
-                "serviceRunning": true,
-                "message": format!("Service is running but IPC remained unavailable after retries: {}", ipc_err),
-                "logFile": logging::default_log_dir().join("ipc.log").to_string_lossy(),
-                "correctiveAction": "Wait a few seconds for Named Pipe initialization and click Retry Installation."
+                "pipeName": ipc_err.pipe_name,
+                "ipcOperation": ipc_err.ipc_operation,
+                "windowsErrorCode": ipc_err.os_error_code,
+                "errorSymbol": ipc_err.error_symbol,
+                "attempts": attempts,
+                "serviceRegistered": live_svc.installed,
+                "serviceRunning": live_svc.running,
+                "serviceState": if live_svc.running { "Running" } else if live_svc.installed { "Stopped" } else { "Missing" },
+                "message": format!("Service is {} (attempts={}): {} ({})", if live_svc.running { "running" } else { "not running" }, attempts, ipc_err.message, ipc_err.error_symbol),
+                "logDir": logging::default_log_dir().to_string_lossy(),
+                "logFile": diag_log_field,
+                "logFileExists": log_exists,
+                "correctiveAction": action
             })
             .to_string());
         }
@@ -647,24 +674,244 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
     }
 }
 
-#[tauri::command]
-fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
+const IPC_PROTOCOL_VERSION: &str = "1.0";
+const MAX_IPC_FRAME_BYTES: usize = 65536;
+
+#[derive(Debug, Clone)]
+struct IpcClientError {
+    kind: String,
+    pipe_name: String,
+    ipc_operation: String,
+    os_error_code: Option<i32>,
+    error_symbol: String,
+    message: String,
+    transient: bool,
+}
+
+impl IpcClientError {
+    fn to_diagnostic_string(&self, corr_id: &str) -> String {
+        format!(
+            "{} [pipe={}, op={}, kind={}, os_error={:?}, symbol={}, corr={}]",
+            self.message,
+            self.pipe_name,
+            self.ipc_operation,
+            self.kind,
+            self.os_error_code,
+            self.error_symbol,
+            corr_id
+        )
+    }
+}
+
+fn classify_ipc_io_error(err: &std::io::Error, pipe_name: &str, ipc_operation: &str) -> IpcClientError {
+    let raw = err.raw_os_error();
+    let (kind, symbol, transient) = match (raw, err.kind()) {
+        (Some(2), _) | (_, std::io::ErrorKind::NotFound) => ("pipe_not_found", "ERROR_FILE_NOT_FOUND", true),
+        (Some(5), _) | (_, std::io::ErrorKind::PermissionDenied) => ("access_denied", "ERROR_ACCESS_DENIED", false),
+        (Some(231), _) => ("pipe_busy", "ERROR_PIPE_BUSY", true),
+        (Some(233), _) => ("broken_pipe", "ERROR_PIPE_NOT_CONNECTED", true),
+        (Some(109), _) | (Some(232), _) | (_, std::io::ErrorKind::BrokenPipe) => ("broken_pipe", "ERROR_BROKEN_PIPE", true),
+        (_, std::io::ErrorKind::UnexpectedEof) => ("server_disconnected", "UNEXPECTED_EOF", true),
+        (_, std::io::ErrorKind::TimedOut) | (_, std::io::ErrorKind::WouldBlock) => ("timeout", "IO_TIMEOUT", true),
+        _ => ("io_error", "IO_ERROR", false),
+    };
+    IpcClientError {
+        kind: kind.to_string(),
+        pipe_name: pipe_name.to_string(),
+        ipc_operation: ipc_operation.to_string(),
+        os_error_code: raw,
+        error_symbol: symbol.to_string(),
+        message: err.to_string(),
+        transient,
+    }
+}
+
+fn write_ipc_frame<W: Write>(writer: &mut W, payload: &str, pipe_name: &str) -> Result<(), IpcClientError> {
+    let bytes = payload.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_IPC_FRAME_BYTES {
+        return Err(IpcClientError {
+            kind: "malformed_request".to_string(),
+            pipe_name: pipe_name.to_string(),
+            ipc_operation: "write".to_string(),
+            os_error_code: None,
+            error_symbol: "FRAME_SIZE_OUT_OF_BOUNDS".to_string(),
+            message: format!("IPC request size {} exceeds limit {}", bytes.len(), MAX_IPC_FRAME_BYTES),
+            transient: false,
+        });
+    }
+    let len_bytes = (bytes.len() as u32).to_be_bytes();
+    writer
+        .write_all(&len_bytes)
+        .and_then(|_| writer.write_all(bytes))
+        .and_then(|_| writer.flush())
+        .map_err(|e| classify_ipc_io_error(&e, pipe_name, "write"))
+}
+
+fn read_ipc_frame<R: Read>(reader: &mut R, pipe_name: &str) -> Result<String, IpcClientError> {
+    let mut header = [0u8; 4];
+    reader
+        .read_exact(&mut header)
+        .map_err(|e| classify_ipc_io_error(&e, pipe_name, "read"))?;
+    let frame_len = u32::from_be_bytes(header) as usize;
+    if frame_len == 0 || frame_len > MAX_IPC_FRAME_BYTES {
+        return Err(IpcClientError {
+            kind: "malformed_response".to_string(),
+            pipe_name: pipe_name.to_string(),
+            ipc_operation: "read".to_string(),
+            os_error_code: None,
+            error_symbol: "INVALID_FRAME_LENGTH".to_string(),
+            message: format!("Invalid IPC response frame length: {}", frame_len),
+            transient: false,
+        });
+    }
+    let mut body = vec![0u8; frame_len];
+    reader
+        .read_exact(&mut body)
+        .map_err(|e| classify_ipc_io_error(&e, pipe_name, "read"))?;
+    String::from_utf8(body).map_err(|e| IpcClientError {
+        kind: "malformed_response".to_string(),
+        pipe_name: pipe_name.to_string(),
+        ipc_operation: "read".to_string(),
+        os_error_code: None,
+        error_symbol: "INVALID_UTF8".to_string(),
+        message: format!("Invalid UTF-8 in IPC response: {}", e),
+        transient: false,
+    })
+}
+
+fn validate_ipc_response_json(
+    raw_resp: &str,
+    expected_request_id: &str,
+    pipe_name: &str,
+) -> Result<serde_json::Value, IpcClientError> {
+    let parsed: serde_json::Value = serde_json::from_str(raw_resp).map_err(|e| IpcClientError {
+        kind: "malformed_response".to_string(),
+        pipe_name: pipe_name.to_string(),
+        ipc_operation: "validate".to_string(),
+        os_error_code: None,
+        error_symbol: "INVALID_JSON".to_string(),
+        message: format!("Invalid JSON response from Host Service IPC: {}", e),
+        transient: false,
+    })?;
+
+    let proto = parsed
+        .get("protocolVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if proto != IPC_PROTOCOL_VERSION {
+        return Err(IpcClientError {
+            kind: "unsupported_protocol".to_string(),
+            pipe_name: pipe_name.to_string(),
+            ipc_operation: "validate".to_string(),
+            os_error_code: None,
+            error_symbol: "UNSUPPORTED_PROTOCOL".to_string(),
+            message: format!("Unsupported IPC protocolVersion '{}'", proto),
+            transient: false,
+        });
+    }
+
+    let resp_req_id = parsed.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
+    if resp_req_id != expected_request_id {
+        return Err(IpcClientError {
+            kind: "request_id_mismatch".to_string(),
+            pipe_name: pipe_name.to_string(),
+            ipc_operation: "validate".to_string(),
+            os_error_code: None,
+            error_symbol: "REQUEST_ID_MISMATCH".to_string(),
+            message: format!("IPC requestId mismatch: expected '{}', got '{}'", expected_request_id, resp_req_id),
+            transient: false,
+        });
+    }
+
+    if parsed.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        let err_text = parsed.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        if err_text.to_lowercase().contains("unauthorized") {
+            return Err(IpcClientError {
+                kind: "auth_failed".to_string(),
+                pipe_name: pipe_name.to_string(),
+                ipc_operation: "validate".to_string(),
+                os_error_code: None,
+                error_symbol: "UNAUTHORIZED".to_string(),
+                message: err_text.to_string(),
+                transient: false,
+            });
+        }
+    }
+
+    Ok(parsed)
+}
+
+fn retry_transient_ipc<T, F>(
+    max_attempts: usize,
+    delay: std::time::Duration,
+    deadline: Option<std::time::Instant>,
+    mut op: F,
+) -> Result<T, (IpcClientError, usize)>
+where
+    F: FnMut(usize) -> Result<T, IpcClientError>,
+{
+    let limit = max_attempts.max(1);
+    let mut attempts = 0usize;
+    loop {
+        attempts += 1;
+        match op(attempts) {
+            Ok(v) => return Ok(v),
+            Err(err) => {
+                let expired = deadline.map(|d| std::time::Instant::now() >= d).unwrap_or(false);
+                if !err.transient || attempts >= limit || expired {
+                    return Err((err, attempts));
+                }
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+            }
+        }
+    }
+}
+
+fn invoke_host_ipc_inner(req: IpcRequest, corr_id: &str) -> Result<serde_json::Value, IpcClientError> {
+    #[cfg(target_os = "windows")]
+    let endpoint = r"\\.\pipe\argus-sentinel-agent";
+    #[cfg(not(target_os = "windows"))]
+    let endpoint = "/run/argus-agent/argus.sock";
+
     if !ALLOWED_IPC_OPS.contains(&req.operation.as_str()) {
         logging::write_event(
             "ipc",
             "WARNING",
             "connection-center",
             &req.operation,
-            "ipc-deny",
+            corr_id,
             "rejected",
             "Rejected non-allowlisted IPC operation",
             Some("FORBIDDEN_IPC_OP"),
         );
-        return Err(format!("IPC operation '{}' is not in allowlist", req.operation));
+        return Err(IpcClientError {
+            kind: "forbidden_operation".to_string(),
+            pipe_name: endpoint.to_string(),
+            ipc_operation: "validate".to_string(),
+            os_error_code: None,
+            error_symbol: "FORBIDDEN_IPC_OP".to_string(),
+            message: format!("IPC operation '{}' is not in allowlist", req.operation),
+            transient: false,
+        });
     }
 
-    let token = read_ipc_token()?;
+    let token = read_ipc_token().map_err(|e| IpcClientError {
+        kind: "token_unavailable".to_string(),
+        pipe_name: endpoint.to_string(),
+        ipc_operation: "connect".to_string(),
+        os_error_code: None,
+        error_symbol: "IPC_TOKEN_ERROR".to_string(),
+        message: e,
+        transient: true,
+    })?;
+
+    let req_id = format!("req-{}-{}", logging::iso_now(), req.operation);
     let payload = serde_json::json!({
+        "protocolVersion": IPC_PROTOCOL_VERSION,
+        "requestId": req_id,
+        "correlationId": corr_id,
         "operation": req.operation,
         "auth_token": token,
         "params": req.params
@@ -676,55 +923,33 @@ fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
         let mut pipe = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(r"\\.\pipe\argus-sentinel-agent")
-            .map_err(|e| {
-                logging::write_event(
-                    "ipc",
-                    "ERROR",
-                    "connection-center",
-                    &req.operation,
-                    "ipc-conn",
-                    "failed",
-                    &format!("Named pipe connection failed: {}", e),
-                    Some("IPC_CONNECT_FAILED"),
-                );
-                format!("Failed to connect to Host Service Named Pipe: {}", e)
-            })?;
-        pipe.write_all(payload.as_bytes())
-            .map_err(|e| format!("Failed to write to Named Pipe: {}", e))?;
-        let mut buf = String::new();
-        pipe.read_to_string(&mut buf)
-            .map_err(|e| format!("Failed to read from Named Pipe: {}", e))?;
-        buf
+            .open(endpoint)
+            .map_err(|e| classify_ipc_io_error(&e, endpoint, "connect"))?;
+        write_ipc_frame(&mut pipe, &payload, endpoint)?;
+        read_ipc_frame(&mut pipe, endpoint)?
     };
 
     #[cfg(target_os = "linux")]
     let raw_resp = {
         use std::os::unix::net::UnixStream;
-        let mut stream = UnixStream::connect("/run/argus-agent/argus.sock")
-            .map_err(|e| format!("Failed to connect to Host Service Unix socket: {}", e))?;
-        stream
-            .write_all(payload.as_bytes())
-            .map_err(|e| format!("Failed to write to Unix socket: {}", e))?;
-        stream.shutdown(std::net::Shutdown::Write).ok();
-        let mut buf = String::new();
-        stream
-            .read_to_string(&mut buf)
-            .map_err(|e| format!("Failed to read from Unix socket: {}", e))?;
-        buf
+        let mut stream = UnixStream::connect(endpoint)
+            .map_err(|e| classify_ipc_io_error(&e, endpoint, "connect"))?;
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+        write_ipc_frame(&mut stream, &payload, endpoint)?;
+        read_ipc_frame(&mut stream, endpoint)?
     };
 
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let raw_resp = String::new();
 
-    let parsed: serde_json::Value = serde_json::from_str(&raw_resp)
-        .map_err(|e| format!("Invalid JSON response from Host Service IPC: {}", e))?;
+    let parsed = validate_ipc_response_json(&raw_resp, &req_id, endpoint)?;
     logging::write_event(
         "ipc",
         "DEBUG",
         "connection-center",
         &req.operation,
-        "ipc-call",
+        corr_id,
         if parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
             "ok"
         } else {
@@ -734,6 +959,35 @@ fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
         None,
     );
     Ok(parsed)
+}
+
+#[tauri::command]
+fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
+    let corr_id = format!("ipc-{}", logging::iso_now());
+    let op_name = req.operation.clone();
+    let res = retry_transient_ipc(3, std::time::Duration::from_millis(150), None, |_| {
+        invoke_host_ipc_inner(
+            IpcRequest {
+                operation: op_name.clone(),
+                params: req.params.clone(),
+            },
+            &corr_id,
+        )
+    });
+    res.map_err(|(err, _attempts)| {
+        let diag = err.to_diagnostic_string(&corr_id);
+        logging::write_event(
+            "ipc",
+            "ERROR",
+            "connection-center",
+            &op_name,
+            &corr_id,
+            "failed",
+            &diag,
+            Some(&err.error_symbol),
+        );
+        diag
+    })
 }
 
 #[tauri::command]
@@ -773,6 +1027,9 @@ fn clear_logs() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Err(err) = logging::ensure_log_dir_initialized() {
+        eprintln!("[argus-log-startup] {}", err);
+    }
     logging::write_event(
         "connection-center",
         "INFO",
@@ -861,5 +1118,78 @@ mod tests {
             Err("still unavailable".to_string())
         });
         assert_eq!(err.unwrap_err(), "still unavailable");
+    }
+
+    struct ChunkedPipe {
+        data: Vec<u8>,
+        pos: usize,
+        max_chunk: usize,
+    }
+
+    impl Read for ChunkedPipe {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = (self.data.len() - self.pos).min(self.max_chunk).min(buf.len());
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn framed_ipc_handles_partial_reads_and_rejects_oversized() {
+        let payload = r#"{"protocolVersion":"1.0","requestId":"r1","ok":true,"operation":"get_service_status"}"#;
+        let mut framed = Vec::new();
+        write_ipc_frame(&mut framed, payload, "test-pipe").unwrap();
+        let mut reader = ChunkedPipe { data: framed, pos: 0, max_chunk: 3 };
+        let decoded = read_ipc_frame(&mut reader, "test-pipe").unwrap();
+        assert_eq!(decoded, payload);
+
+        let oversized_hdr = (MAX_IPC_FRAME_BYTES as u32 + 1).to_be_bytes().to_vec();
+        let mut bad_reader = std::io::Cursor::new(oversized_hdr);
+        let err = read_ipc_frame(&mut bad_reader, "test-pipe").unwrap_err();
+        assert_eq!(err.kind, "malformed_response");
+    }
+
+    #[test]
+    fn classifies_ipc_errors_and_skips_retry_on_permanent_errors() {
+        let e233 = std::io::Error::from_raw_os_error(233);
+        let c233 = classify_ipc_io_error(&e233, "pipe", "read");
+        assert_eq!(c233.error_symbol, "ERROR_PIPE_NOT_CONNECTED");
+        assert!(c233.transient);
+
+        let e5 = std::io::Error::from_raw_os_error(5);
+        let c5 = classify_ipc_io_error(&e5, "pipe", "connect");
+        assert_eq!(c5.kind, "access_denied");
+        assert!(!c5.transient);
+
+        let mut perm_attempts = 0usize;
+        let perm_res = retry_transient_ipc::<(), _>(5, std::time::Duration::from_millis(0), None, |a| {
+            perm_attempts = a;
+            Err(c5.clone())
+        });
+        assert!(perm_res.is_err());
+        assert_eq!(perm_attempts, 1);
+
+        let mut trans_attempts = 0usize;
+        let trans_res = retry_transient_ipc(5, std::time::Duration::from_millis(0), None, |a| {
+            trans_attempts = a;
+            if a < 3 { Err(c233.clone()) } else { Ok("ok") }
+        });
+        assert_eq!(trans_res.unwrap(), "ok");
+        assert_eq!(trans_attempts, 3);
+    }
+
+    #[test]
+    fn validates_protocol_version_and_request_id() {
+        let wrong_proto = r#"{"protocolVersion":"2.0","requestId":"r1","ok":true}"#;
+        let err_proto = validate_ipc_response_json(wrong_proto, "r1", "pipe").unwrap_err();
+        assert_eq!(err_proto.kind, "unsupported_protocol");
+
+        let wrong_id = r#"{"protocolVersion":"1.0","requestId":"other","ok":true}"#;
+        let err_id = validate_ipc_response_json(wrong_id, "r1", "pipe").unwrap_err();
+        assert_eq!(err_id.kind, "request_id_mismatch");
     }
 }

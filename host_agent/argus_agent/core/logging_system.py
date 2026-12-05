@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import platform
 import re
+import sys
 import threading
 import uuid
 import zipfile
@@ -51,10 +53,25 @@ def default_log_dir() -> Path:
     override = os.environ.get("ARGUS_LOG_DIR")
     if override:
         return Path(override)
+    data_override = os.environ.get("ARGUS_DATA_DIR")
+    if data_override:
+        return Path(data_override) / "logs"
     if platform.system() == "Windows":
         base = Path(os.environ.get("ProgramData", r"C:\ProgramData"))
         return base / "ArgusSentinel" / "logs"
     return Path("/var/lib/argus-agent/logs")
+
+
+def resolve_log_dir(data_dir: Path | None = None) -> Path:
+    override = os.environ.get("ARGUS_LOG_DIR")
+    if override:
+        return Path(override)
+    data_override = os.environ.get("ARGUS_DATA_DIR")
+    if data_override:
+        return Path(data_override) / "logs"
+    if data_dir is not None:
+        return Path(data_dir) / "logs"
+    return default_log_dir()
 
 
 class StructuredLogger:
@@ -74,6 +91,46 @@ class StructuredLogger:
         self.max_bytes = max_bytes
         self.retention_days = retention_days
         self._lock = threading.Lock()
+        self.last_error: Optional[str] = None
+        self.initialized: bool = False
+
+    def _emit_fallback_diagnostic(self, op: str, path: Path, exc: BaseException, correlation_id: str) -> None:
+        identity = "unknown"
+        try:
+            identity = getpass.getuser()
+        except Exception:
+            pass
+        winerror = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+        msg = redact_secrets(
+            f"[argus-log-fallback] op={op} path={path} identity={identity} os_error={winerror} corr={correlation_id} error={exc}"
+        )
+        self.last_error = msg
+        try:
+            print(msg, file=sys.stderr)
+        except Exception:
+            pass
+        if platform.system() == "Windows":
+            try:
+                import servicemanager  # type: ignore[import-not-found]
+
+                servicemanager.LogErrorMsg(msg)
+            except Exception:
+                pass
+
+    def ensure_initialized(self, correlation_id: Optional[str] = None) -> tuple[bool, Optional[str]]:
+        corr = correlation_id or self.new_correlation_id()
+        with self._lock:
+            try:
+                if self.log_dir.is_symlink():
+                    raise PermissionError(f"Refusing symlinked log directory: {self.log_dir}")
+                self.log_dir.mkdir(parents=True, exist_ok=True)
+                self.initialized = True
+                self.last_error = None
+                return True, None
+            except OSError as exc:
+                self.initialized = False
+                self._emit_fallback_diagnostic("mkdir", self.log_dir, exc, corr)
+                return False, self.last_error
 
     @staticmethod
     def new_correlation_id() -> str:
@@ -124,12 +181,13 @@ class StructuredLogger:
         if not self._should_log(level):
             return None
 
+        corr = correlation_id or self.new_correlation_id()
         entry: Dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "level": level,
             "component": component,
             "action": action,
-            "correlationId": correlation_id or self.new_correlation_id(),
+            "correlationId": corr,
             "status": status,
             "message": redact_secrets(message),
         }
@@ -145,20 +203,26 @@ class StructuredLogger:
         target_name = LOG_FILES.get(stream, "host-agent.log")
 
         with self._lock:
+            target = self.log_dir / target_name
             try:
+                if self.log_dir.is_symlink():
+                    raise PermissionError(f"Refusing symlinked log directory: {self.log_dir}")
                 self.log_dir.mkdir(parents=True, exist_ok=True)
-                target = self.log_dir / target_name
+                if target.is_symlink():
+                    raise PermissionError(f"Refusing symlinked log file: {target}")
                 self._rotate_if_needed(target)
                 with target.open("a", encoding="utf-8") as f:
                     f.write(line)
                 if level == "ERROR" and target_name != "errors.log":
                     err_path = self.log_dir / "errors.log"
+                    if err_path.is_symlink():
+                        raise PermissionError(f"Refusing symlinked log file: {err_path}")
                     self._rotate_if_needed(err_path)
                     with err_path.open("a", encoding="utf-8") as ef:
                         ef.write(line)
-            except OSError:
-                # Graceful recovery if log directory is unavailable
-                pass
+                self.initialized = True
+            except OSError as exc:
+                self._emit_fallback_diagnostic("write", target, exc, corr)
         return entry
 
     def export_zip(self, dest_zip: Path) -> Path:
