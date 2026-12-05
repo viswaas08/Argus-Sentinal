@@ -6,7 +6,7 @@ import { isFirebaseConfigured } from '../lib/firebase';
 import type { WorkspaceType } from '../types/tenant';
 
 export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
-  const { signIn, register } = useAuth();
+  const { signIn, signInWithGoogle, register } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -30,6 +30,19 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       navigate('/app');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await signInWithGoogle(plan, orgName);
+      navigate('/app');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed');
     } finally {
       setSubmitting(false);
     }
@@ -154,6 +167,21 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             {submitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
           </button>
         </form>
+
+        <div className="my-4 flex items-center gap-3">
+          <div className="h-px flex-1 bg-slate-800" />
+          <span className="text-xs text-slate-500">or</span>
+          <div className="h-px flex-1 bg-slate-800" />
+        </div>
+
+        <button
+          type="button"
+          onClick={handleGoogleSignIn}
+          disabled={submitting}
+          className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+        >
+          Continue with Google
+        </button>
 
         <p className="mt-6 text-center text-sm text-slate-400">
           {mode === 'login' ? (

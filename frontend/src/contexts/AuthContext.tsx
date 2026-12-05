@@ -3,6 +3,8 @@ import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
@@ -16,6 +18,7 @@ interface AuthContextValue {
   isPlatformAdmin: boolean;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
+  signInWithGoogle: (plan?: WorkspaceType, orgName?: string) => Promise<void>;
   register: (
     email: string,
     password: string,
@@ -72,22 +75,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, []);
 
-  const signIn = async (email: string, password: string) => {
-    if (!auth) throw new Error('Firebase Auth is not configured.');
-    await signInWithEmailAndPassword(auth, email, password);
-  };
-
-  const register = async (
-    email: string,
-    password: string,
+  const provisionUserAndWorkspace = async (
+    firebaseUser: User,
     displayName: string,
     plan: WorkspaceType,
     orgName?: string
   ) => {
-    if (!auth || !db) throw new Error('Firebase is not configured.');
-    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    if (!db) throw new Error('Firestore is not configured.');
     const now = new Date().toISOString();
-    const uid = cred.user.uid;
+    const uid = firebaseUser.uid;
+    const email = firebaseUser.email || '';
 
     const newProfile: UserProfile = {
       uid,
@@ -100,7 +97,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     await setDoc(doc(db, 'users', uid), newProfile);
 
-    // Create default personal or organization workspace
     const orgId = plan === 'individual' ? `personal_${uid}` : `org_${uid}_${Date.now()}`;
     const workspaceName =
       plan === 'individual' ? `${displayName}'s Workspace` : orgName?.trim() || `${displayName} Org`;
@@ -132,6 +128,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile(newProfile);
   };
 
+  const signIn = async (email: string, password: string) => {
+    if (!auth) throw new Error('Firebase Auth is not configured.');
+    await signInWithEmailAndPassword(auth, email, password);
+  };
+
+  const signInWithGoogle = async (plan: WorkspaceType = 'individual', orgName?: string) => {
+    if (!auth || !db) throw new Error('Firebase is not configured.');
+    const provider = new GoogleAuthProvider();
+    const cred = await signInWithPopup(auth, provider);
+    const existing = await getDoc(doc(db, 'users', cred.user.uid));
+    if (!existing.exists()) {
+      const name = cred.user.displayName || cred.user.email?.split('@')[0] || 'Operator';
+      await provisionUserAndWorkspace(cred.user, name, plan, orgName);
+    }
+  };
+
+  const register = async (
+    email: string,
+    password: string,
+    displayName: string,
+    plan: WorkspaceType,
+    orgName?: string
+  ) => {
+    if (!auth || !db) throw new Error('Firebase is not configured.');
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    await provisionUserAndWorkspace(cred.user, displayName, plan, orgName);
+  };
+
   const signOut = async () => {
     if (!auth) return;
     await firebaseSignOut(auth);
@@ -139,7 +163,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, profile, isPlatformAdmin, loading, signIn, register, signOut }}
+      value={{ user, profile, isPlatformAdmin, loading, signIn, signInWithGoogle, register, signOut }}
     >
       {children}
     </AuthContext.Provider>
