@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import logging
+import platform
+import signal
+import time
+from datetime import datetime, timezone
+from typing import Callable
+
+from argus_agent.authentication.firebase_auth import FirebaseAuthClient
+from argus_agent.collectors.app_collector import check_http_endpoints
+from argus_agent.collectors.db_collector import check_databases
+from argus_agent.collectors.system_collector import SystemCollector
+from argus_agent.communication.firestore_client import FirestoreRestClient
+from argus_agent.core.config import AgentConfig
+from argus_agent.recovery.executor import execute_approved_command
+from argus_agent.security.credentials import CredentialStore
+from argus_agent.storage.offline_queue import OfflineQueue
+from argus_agent.windows.win_services import collect_windows_services
+from argus_agent.linux.linux_services import collect_systemd_services
+
+logger = logging.getLogger("argus_agent")
+
+
+def run_agent_loop(
+    config: AgentConfig | None = None,
+    stop_check: Callable[[], bool] | None = None,
+) -> None:
+    cfg = config or AgentConfig()
+    cred_store = CredentialStore(cfg.data_dir / "credentials.json")
+    queue = OfflineQueue(cfg.data_dir / "telemetry.db", max_rows=cfg.offline_queue_max_rows)
+    collector = SystemCollector()
+
+    creds = cred_store.load()
+    if creds:
+        cfg.agent_id = cfg.agent_id or creds.get("agentId", "")
+        cfg.org_id = cfg.org_id or creds.get("orgId", "")
+
+    auth_client = FirebaseAuthClient(cfg.firebase_api_key) if cfg.firebase_api_key else None
+    fs_client = (
+        FirestoreRestClient(cfg.firebase_project_id, creds.get("idToken", "") if creds else "")
+        if cfg.firebase_project_id
+        else None
+    )
+
+    last_cpu = 0.0
+    last_disk = 0.0
+    last_hb = 0.0
+    last_cmd = 0.0
+
+    while not (stop_check and stop_check()):
+        now = time.monotonic()
+        ts_iso = datetime.now(timezone.utc).isoformat()
+
+        if now - last_cpu >= cfg.cpu_mem_interval_s:
+            metric = {
+                "agentId": cfg.agent_id,
+                "orgId": cfg.org_id,
+                "timestamp": ts_iso,
+                **collector.collect_cpu_memory(),
+                "network": collector.collect_network(),
+            }
+            queue.enqueue("metrics", metric, collected_at=ts_iso)
+            last_cpu = now
+
+        if now - last_disk >= cfg.disk_interval_s:
+            sys_name = platform.system()
+            if sys_name == "Windows":
+                services = collect_windows_services(cfg.allowed_services or None)
+            elif sys_name == "Linux":
+                services = collect_systemd_services(cfg.allowed_services or None)
+            else:
+                services = []
+            snapshot = {
+                "agentId": cfg.agent_id,
+                "orgId": cfg.org_id,
+                "timestamp": ts_iso,
+                "disks": collector.collect_disk(),
+                "processes": collector.collect_processes(),
+                "services": services,
+                "applications": check_http_endpoints(cfg.http_endpoints),
+                "databases": check_databases(cfg.database_monitors),
+            }
+            queue.enqueue("metrics", snapshot, collected_at=ts_iso)
+            last_disk = now
+
+        # Attempt online sync
+        if fs_client and cfg.org_id and cfg.agent_id:
+            try:
+                if now - last_hb >= cfg.heartbeat_interval_s:
+                    fs_client.send_heartbeat(cfg.org_id, cfg.agent_id, collector.collect_os_info())
+                    last_hb = now
+
+                batch = queue.peek_batch(limit=25)
+                uploaded_ids: list[str] = []
+                for rec in batch:
+                    fs_client.upload_metric(cfg.org_id, rec.record_id, rec.payload)
+                    uploaded_ids.append(rec.record_id)
+                queue.delete_batch(uploaded_ids)
+
+                if now - last_cmd >= cfg.command_poll_interval_s:
+                    for cmd in fs_client.poll_approved_commands(cfg.org_id, cfg.agent_id):
+                        outcome = execute_approved_command(
+                            cmd,
+                            cfg.agent_id,
+                            cfg.org_id,
+                            cfg.allowed_services,
+                            queue,
+                            cfg.http_endpoints,
+                        )
+                        if cmd.get("id"):
+                            fs_client.set_document(
+                                f"organizations/{cfg.org_id}/remote_commands/{cmd['id']}",
+                                {"status": outcome["status"], "executionResult": outcome},
+                            )
+                    last_cmd = now
+            except Exception as exc:
+                logger.warning("Sync deferred (offline or auth refresh needed): %s", exc)
+                if auth_client and creds and creds.get("refreshToken"):
+                    try:
+                        refreshed = auth_client.refresh_id_token(creds["refreshToken"])
+                        creds["idToken"] = refreshed["idToken"]
+                        creds["refreshToken"] = refreshed["refreshToken"]
+                        cred_store.save(creds)
+                        fs_client.id_token = refreshed["idToken"]
+                    except Exception:
+                        pass
+
+        time.sleep(1.0)
+
+
+def main() -> None:
+    stop = False
+
+    def _handle_sig(_sig: int, _frame: object) -> None:
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    signal.signal(signal.SIGTERM, _handle_sig)
+    run_agent_loop(stop_check=lambda: stop)

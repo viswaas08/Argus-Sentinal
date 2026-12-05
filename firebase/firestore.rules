@@ -1,0 +1,263 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn() && (
+        request.auth.token.platformAdmin == true ||
+        exists(/databases/$(database)/documents/platform_admins/$(request.auth.uid))
+      );
+    }
+
+    function memberDoc(orgId) {
+      return get(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid));
+    }
+
+    function isMember(orgId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)) &&
+        memberDoc(orgId).data.status == 'active';
+    }
+
+    function memberRole(orgId) {
+      return memberDoc(orgId).data.role;
+    }
+
+    function isOrgAdminOrOwner(orgId) {
+      return isMember(orgId) && (memberRole(orgId) == 'owner' || memberRole(orgId) == 'admin');
+    }
+
+    function canApproveRecovery(orgId) {
+      return isMember(orgId) && (
+        memberRole(orgId) == 'owner' ||
+        memberRole(orgId) == 'admin' ||
+        memberRole(orgId) == 'manager'
+      );
+    }
+
+    function isBoundAgent(orgId, agentId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/organizations/$(orgId)/agents/$(agentId)) &&
+        get(/databases/$(database)/documents/organizations/$(orgId)/agents/$(agentId)).data.boundUid == request.auth.uid &&
+        get(/databases/$(database)/documents/organizations/$(orgId)/agents/$(agentId)).data.status != 'revoked';
+    }
+
+    // Platform administration collections
+    match /platform_admins/{userId} {
+      allow read: if isSelf(userId) || isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /platform_settings/{settingId} {
+      allow read: if isSignedIn();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /platform_releases/{releaseId} {
+      allow read: if isSignedIn();
+      allow write: if isPlatformAdmin();
+    }
+
+    // User profiles
+    match /users/{userId} {
+      allow read: if isSelf(userId) || isPlatformAdmin();
+      allow create: if isSelf(userId) &&
+        request.resource.data.uid == request.auth.uid &&
+        !('platformAdmin' in request.resource.data);
+      allow update: if (isSelf(userId) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.status == resource.data.status) || isPlatformAdmin();
+      allow delete: if false;
+    }
+
+    // Organization / Personal Workspace root
+    match /organizations/{orgId} {
+      allow read: if isMember(orgId) || isPlatformAdmin();
+      allow create: if isSignedIn() &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.type in ['individual', 'organization'];
+      allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      allow delete: if false;
+
+      match /members/{userId} {
+        allow read: if isMember(orgId) || isSelf(userId) || isPlatformAdmin();
+        allow create: if (isSelf(userId) &&
+          get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid == request.auth.uid &&
+          request.resource.data.role in ['owner', 'admin']) ||
+          isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow delete: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      }
+
+      match /invitations/{invitationId} {
+        allow read: if isOrgAdminOrOwner(orgId) ||
+          (isSignedIn() && resource.data.email == request.auth.token.email) ||
+          isPlatformAdmin();
+        allow create: if isOrgAdminOrOwner(orgId) &&
+          request.resource.data.orgId == orgId &&
+          request.resource.data.role in ['admin', 'manager', 'staff'];
+        allow update: if isOrgAdminOrOwner(orgId) ||
+          (isSignedIn() && resource.data.email == request.auth.token.email &&
+           request.resource.data.status in ['accepted', 'declined']);
+        allow delete: if isOrgAdminOrOwner(orgId);
+      }
+
+      match /agents/{agentId} {
+        allow read: if isMember(orgId) || isBoundAgent(orgId, agentId) || isPlatformAdmin();
+        allow create: if isOrgAdminOrOwner(orgId) &&
+          request.resource.data.orgId == orgId &&
+          request.resource.data.status == 'pending';
+        allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin() ||
+          // Bound agent can update its own heartbeat & telemetry metadata, never orgId or boundUid
+          (isBoundAgent(orgId, agentId) &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.boundUid == resource.data.boundUid &&
+           request.resource.data.status != 'revoked') ||
+          // Single-use enrollment claim binding
+          (isSignedIn() &&
+           resource.data.status == 'pending' &&
+           resource.data.boundUid == null &&
+           request.resource.data.boundUid == request.auth.uid &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.status == 'active');
+        allow delete: if false;
+      }
+
+      match /enrollments/{enrollmentId} {
+        allow read: if isOrgAdminOrOwner(orgId) || isPlatformAdmin() ||
+          (isSignedIn() && resource.data.status == 'pending');
+        allow create: if isOrgAdminOrOwner(orgId) &&
+          request.resource.data.orgId == orgId &&
+          request.resource.data.status == 'pending';
+        allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin() ||
+          (isSignedIn() &&
+           resource.data.status == 'pending' &&
+           resource.data.expiresAt > request.time &&
+           request.resource.data.status == 'claimed' &&
+           request.resource.data.claimedByUid == request.auth.uid &&
+           request.resource.data.tokenHash == resource.data.tokenHash &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.agentId == resource.data.agentId);
+        allow delete: if false;
+      }
+
+      match /metrics/{metricId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create: if isBoundAgent(orgId, request.resource.data.agentId) &&
+          request.resource.data.orgId == orgId;
+        allow update, delete: if false;
+      }
+
+      match /metric_summaries/{summaryId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      }
+
+      match /services/{serviceId} {
+        allow read: if isMember(orgId) || isBoundAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) ||
+          isBoundAgent(orgId, request.resource.data.agentId) || isPlatformAdmin();
+      }
+
+      match /applications/{applicationId} {
+        allow read: if isMember(orgId) || isBoundAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) ||
+          isBoundAgent(orgId, request.resource.data.agentId) || isPlatformAdmin();
+      }
+
+      match /database_monitors/{monitorId} {
+        allow read: if isMember(orgId) || isBoundAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) ||
+          isBoundAgent(orgId, request.resource.data.agentId) || isPlatformAdmin();
+      }
+
+      match /incidents/{incidentId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create: if isMember(orgId) || isPlatformAdmin();
+        allow update: if isMember(orgId) || isPlatformAdmin();
+        allow delete: if false;
+      }
+
+      match /predictions/{predictionId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      }
+
+      match /agent_tasks/{taskId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      }
+
+      match /agent_results/{resultId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      }
+
+      match /recovery_plans/{planId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create: if isMember(orgId) || isPlatformAdmin();
+        allow update: if canApproveRecovery(orgId) || isPlatformAdmin();
+        allow delete: if false;
+      }
+
+      match /remote_commands/{commandId} {
+        allow read: if isMember(orgId) ||
+          isBoundAgent(orgId, resource.data.agentId) ||
+          isPlatformAdmin();
+        allow create: if canApproveRecovery(orgId) &&
+          request.resource.data.orgId == orgId &&
+          request.resource.data.status in ['pending_approval', 'approved'] &&
+          request.resource.data.approvedByUid == request.auth.uid;
+        allow update: if (canApproveRecovery(orgId) &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.agentId == resource.data.agentId &&
+           request.resource.data.action == resource.data.action &&
+           request.resource.data.target == resource.data.target) ||
+          (isBoundAgent(orgId, resource.data.agentId) &&
+           resource.data.status == 'approved' &&
+           request.resource.data.status in ['executing', 'completed', 'failed', 'expired'] &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.agentId == resource.data.agentId &&
+           request.resource.data.action == resource.data.action &&
+           request.resource.data.target == resource.data.target &&
+           request.resource.data.approvedByUid == resource.data.approvedByUid) ||
+          isPlatformAdmin();
+        allow delete: if false;
+      }
+
+      match /verification_results/{resultId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      }
+
+      match /recovery_history/{recoveryId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create: if canApproveRecovery(orgId) || isPlatformAdmin();
+        allow update, delete: if false;
+      }
+
+      match /optimization_recommendations/{recommendationId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow update: if canApproveRecovery(orgId) || isPlatformAdmin();
+        allow delete: if false;
+      }
+
+      match /audit_logs/{logId} {
+        allow read: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow create: if isSignedIn() && (isMember(orgId) || isPlatformAdmin()) &&
+          request.resource.data.orgId == orgId &&
+          request.resource.data.actorUid == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+  }
+}

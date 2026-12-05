@@ -1,0 +1,20 @@
+[Unit]
+Description=Argus Sentinel Host Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+ExecStart=/opt/argus-agent/argus-agent
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/argus-agent /etc/argus-agent
+
+[Install]
+WantedBy=multi-user.target

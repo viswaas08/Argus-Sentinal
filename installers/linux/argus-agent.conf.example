@@ -1,0 +1,11 @@
+# Argus Sentinel Host Agent configuration example (/etc/argus-agent/argus-agent.conf)
+# Do NOT place Firebase Admin SDK JSON or Gemini API keys in this file.
+
+AGENT_ID=
+ORG_ID=
+DATA_DIR=/var/lib/argus-agent
+CPU_MEM_INTERVAL_S=15
+DISK_INTERVAL_S=60
+HEARTBEAT_INTERVAL_S=30
+COMMAND_POLL_INTERVAL_S=8
+ALLOWED_SERVICES=nginx.service,postgresql.service
