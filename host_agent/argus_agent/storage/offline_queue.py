@@ -19,31 +19,26 @@ class QueuedRecord:
 
 
 class OfflineQueue:
-    """Bounded SQLite offline queue with stable IDs for idempotent reconnection sync."""
+    """Durable, bounded SQLite offline queue with WAL mode, eviction diagnostics, and command leases."""
 
     def __init__(self, db_path: Path, max_rows: int = 5000) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.max_rows = max_rows
+        self.dropped_count = 0
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path, timeout=10.0)
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS telemetry_queue (
-                    record_id TEXT PRIMARY KEY,
-                    collection TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    collected_at TEXT NOT NULL,
-                    created_seq INTEGER PRIMARY KEY AUTOINCREMENT
-                )
-                """
-                if False
-                else """
                 CREATE TABLE IF NOT EXISTS telemetry_queue (
                     created_seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     record_id TEXT UNIQUE NOT NULL,
@@ -57,7 +52,9 @@ class OfflineQueue:
                 """
                 CREATE TABLE IF NOT EXISTS executed_commands (
                     command_id TEXT PRIMARY KEY,
-                    executed_at TEXT NOT NULL
+                    status TEXT NOT NULL DEFAULT 'executing',
+                    claimed_at TEXT NOT NULL,
+                    completed_at TEXT
                 )
                 """
             )
@@ -87,8 +84,7 @@ class OfflineQueue:
                 """,
                 (rid, collection, body, ts),
             )
-            # Enforce bounded queue by evicting oldest rows beyond max_rows
-            conn.execute(
+            cur = conn.execute(
                 """
                 DELETE FROM telemetry_queue
                 WHERE created_seq NOT IN (
@@ -99,6 +95,8 @@ class OfflineQueue:
                 """,
                 (self.max_rows,),
             )
+            if cur.rowcount and cur.rowcount > 0:
+                self.dropped_count += int(cur.rowcount)
         return rid
 
     def peek_batch(self, limit: int = 50) -> List[QueuedRecord]:
@@ -137,16 +135,49 @@ class OfflineQueue:
             row = conn.execute("SELECT COUNT(*) FROM telemetry_queue").fetchone()
         return int(row[0]) if row else 0
 
+    def stats(self) -> Dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), MIN(collected_at) FROM telemetry_queue"
+            ).fetchone()
+        return {
+            "queuedCount": int(row[0]) if row else 0,
+            "oldestCollectedAt": row[1] if row else None,
+            "droppedCount": self.dropped_count,
+        }
+
     def has_executed_command(self, command_id: str) -> bool:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT 1 FROM executed_commands WHERE command_id = ?", (command_id,)
+                "SELECT status FROM executed_commands WHERE command_id = ?", (command_id,)
             ).fetchone()
         return row is not None
 
-    def mark_command_executed(self, command_id: str) -> None:
+    def claim_command(self, command_id: str) -> bool:
+        """Atomically claims a command lease before execution. Returns False if already claimed."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO executed_commands (command_id, status, claimed_at)
+                VALUES (?, 'executing', ?)
+                """,
+                (command_id, now),
+            )
+            return cur.rowcount == 1
+
+    def record_command_outcome(self, command_id: str, status: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO executed_commands (command_id, executed_at) VALUES (?, ?)",
-                (command_id, datetime.now(timezone.utc).isoformat()),
+                """
+                UPDATE executed_commands
+                SET status = ?, completed_at = ?
+                WHERE command_id = ?
+                """,
+                (status, now, command_id),
             )
+
+    def mark_command_executed(self, command_id: str) -> None:
+        if self.claim_command(command_id):
+            self.record_command_outcome(command_id, "completed")

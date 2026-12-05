@@ -13,6 +13,9 @@ build/
 node_modules/
 frontend/dist/
 frontend/.vite/
+connection-center/dist/
+connection-center/.vite/
+*.tsbuildinfo
 *.local
 
 # Firebase

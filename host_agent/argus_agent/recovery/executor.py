@@ -39,8 +39,13 @@ def execute_approved_command(
     action = str(command["action"])
     target = str(command["target"])
 
-    if command_id:
-        queue.mark_command_executed(command_id)
+    if command_id and not queue.claim_command(command_id):
+        return {
+            "commandId": command_id,
+            "status": "rejected",
+            "reason": "Duplicate or active command lease rejected",
+            "executedAt": datetime.now(timezone.utc).isoformat(),
+        }
 
     if action in {"start_windows_service", "restart_windows_service"}:
         result = execute_windows_service_action(action, target)
@@ -55,9 +60,13 @@ def execute_approved_command(
     else:
         result = {"ok": False, "error": f"Unhandled action {action}"}
 
+    final_status = "completed" if result.get("ok") else "failed"
+    if command_id:
+        queue.record_command_outcome(command_id, final_status)
+
     return {
         "commandId": command_id,
-        "status": "completed" if result.get("ok") else "failed",
+        "status": final_status,
         "result": result,
         "executedAt": datetime.now(timezone.utc).isoformat(),
     }

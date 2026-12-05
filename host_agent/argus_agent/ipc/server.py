@@ -142,7 +142,23 @@ def build_default_ipc_router(cfg: AgentConfig, token: str) -> LocalIpcRouter:
     router = LocalIpcRouter(token)
     collector = SystemCollector()
     registry = build_default_registry()
-    configured_integrations: Dict[str, Dict[str, Any]] = {}
+    integrations_path = cfg.data_dir / "integrations.json"
+
+    def _load_integrations() -> Dict[str, Dict[str, Any]]:
+        if integrations_path.is_file() and not integrations_path.is_symlink():
+            try:
+                return json.loads(integrations_path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
+        return {}
+
+    def _save_integrations(data: Dict[str, Dict[str, Any]]) -> None:
+        integrations_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = integrations_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        tmp.replace(integrations_path)
+
+    configured_integrations: Dict[str, Dict[str, Any]] = _load_integrations()
 
     router.register(
         "get_service_status",
@@ -188,11 +204,13 @@ def build_default_ipc_router(cfg: AgentConfig, token: str) -> LocalIpcRouter:
             "target": str(p.get("target", "")),
             "status": "Monitoring",
         }
+        _save_integrations(configured_integrations)
         return {"configured": True, "integration": configured_integrations[iid]}
 
     def _disconnect(p: Dict[str, Any]) -> Dict[str, Any]:
         iid = str(p.get("integrationId", ""))
         removed = configured_integrations.pop(iid, None)
+        _save_integrations(configured_integrations)
         return {"disconnected": removed is not None, "integrationId": iid}
 
     router.register("configure_integration", _configure)

@@ -71,7 +71,26 @@ fn detect_system() -> SystemInfo {
         .unwrap_or_else(|_| "unknown-host".to_string());
 
     #[cfg(target_os = "windows")]
-    let webview2_available = true; // Validated and installed by NSIS/MSI bootstrapper
+    let webview2_available = Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "/v",
+            "pv",
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+        || Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+                "/v",
+                "pv",
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
     #[cfg(not(target_os = "windows"))]
     let webview2_available = true;
 

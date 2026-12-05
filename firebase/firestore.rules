@@ -50,10 +50,10 @@ service cloud.firestore {
         get(/databases/$(database)/documents/organizations/$(orgId)/agents/$(agentId)).data.status != 'revoked';
     }
 
-    // Platform administration collections
+    // Platform administration collections (provisioned via Console/Admin SDK only)
     match /platform_admins/{userId} {
       allow read: if isSelf(userId) || isPlatformAdmin();
-      allow write: if isPlatformAdmin();
+      allow write: if false;
     }
 
     match /platform_settings/{settingId} {
@@ -89,17 +89,27 @@ service cloud.firestore {
 
       match /members/{userId} {
         allow read: if isMember(orgId) || isSelf(userId) || isPlatformAdmin();
-        allow create: if (isSelf(userId) &&
-          get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid == request.auth.uid &&
-          request.resource.data.role in ['owner', 'admin']) ||
-          (isSelf(userId) &&
-           exists(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)) &&
-           get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.email == request.auth.token.email &&
-           get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.status == 'pending' &&
-           request.resource.data.role == get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.role) ||
-          isOrgAdminOrOwner(orgId) || isPlatformAdmin();
-        allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
-        allow delete: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow create: if request.resource.data.uid == userId &&
+          request.resource.data.orgId == orgId &&
+          ((isSelf(userId) &&
+            get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid == request.auth.uid &&
+            request.resource.data.role == 'owner') ||
+           (isSelf(userId) &&
+            exists(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)) &&
+            get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.email == request.auth.token.email &&
+            get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.status == 'pending' &&
+            request.resource.data.role == get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(request.resource.data.invitationId)).data.role &&
+            request.resource.data.role != 'owner') ||
+           (isOrgAdminOrOwner(orgId) && request.resource.data.role != 'owner') ||
+           isPlatformAdmin());
+        allow update: if (isOrgAdminOrOwner(orgId) || isPlatformAdmin()) &&
+          userId != get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.orgId == resource.data.orgId &&
+          request.resource.data.role != 'owner' &&
+          request.auth.uid != userId;
+        allow delete: if (isOrgAdminOrOwner(orgId) || isPlatformAdmin()) &&
+          userId != get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid;
       }
 
       match /invitations/{invitationId} {
@@ -108,9 +118,22 @@ service cloud.firestore {
           isPlatformAdmin();
         allow create: if isOrgAdminOrOwner(orgId) &&
           request.resource.data.orgId == orgId &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.invitedByUid == request.auth.uid &&
           request.resource.data.role in ['admin', 'manager', 'operator', 'staff', 'viewer'];
-        allow update: if isOrgAdminOrOwner(orgId) ||
-          (isSignedIn() && resource.data.email == request.auth.token.email &&
+        allow update: if (isOrgAdminOrOwner(orgId) &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.email == resource.data.email &&
+           request.resource.data.role == resource.data.role &&
+           request.resource.data.invitedByUid == resource.data.invitedByUid &&
+           request.resource.data.status in ['pending', 'cancelled', 'expired']) ||
+          (isSignedIn() &&
+           resource.data.status == 'pending' &&
+           resource.data.email == request.auth.token.email &&
+           request.resource.data.orgId == resource.data.orgId &&
+           request.resource.data.email == resource.data.email &&
+           request.resource.data.role == resource.data.role &&
+           request.resource.data.invitedByUid == resource.data.invitedByUid &&
            request.resource.data.status in ['accepted', 'declined']);
         allow delete: if isOrgAdminOrOwner(orgId);
       }
@@ -121,18 +144,14 @@ service cloud.firestore {
           request.resource.data.orgId == orgId &&
           request.resource.data.status == 'pending';
         allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin() ||
-          // Bound agent can update its own heartbeat & telemetry metadata, never orgId or boundUid
+          // Bound agent can ONLY update heartbeat & telemetry metadata fields, never orgId, boundUid, or status
           (isBoundAgent(orgId, agentId) &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'lastHeartbeat', 'hostname', 'os', 'osVersion', 'agentVersion', 'uptimeSeconds'
+           ]) &&
            request.resource.data.orgId == resource.data.orgId &&
            request.resource.data.boundUid == resource.data.boundUid &&
-           request.resource.data.status != 'revoked') ||
-          // Single-use enrollment claim binding
-          (isSignedIn() &&
-           resource.data.status == 'pending' &&
-           resource.data.boundUid == null &&
-           request.resource.data.boundUid == request.auth.uid &&
-           request.resource.data.orgId == resource.data.orgId &&
-           request.resource.data.status == 'active');
+           request.resource.data.status == resource.data.status);
         allow delete: if false;
       }
 

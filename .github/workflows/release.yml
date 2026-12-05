@@ -54,6 +54,10 @@ jobs:
           .\dist\argus-agent.exe --health
           Copy-Item -Path .\dist\argus-agent.exe -Destination .\src-tauri\resources\argus-agent.exe -Force
 
+      - name: Preflight Tauri icons & resources
+        run: |
+          python scripts/validate_tauri_resources.py --require-binary
+
       - name: Build Tauri Windows installers (NSIS & MSI)
         run: |
           npx --yes @tauri-apps/cli@^2 build
@@ -141,6 +145,10 @@ jobs:
           ./dist/argus-agent --health
           cp -f ./dist/argus-agent ./src-tauri/resources/argus-agent
           chmod +x ./src-tauri/resources/argus-agent
+
+      - name: Preflight Tauri icons & resources
+        run: |
+          python scripts/validate_tauri_resources.py --require-binary
 
       - name: Build Tauri Linux packages (DEB, RPM, AppImage)
         run: |

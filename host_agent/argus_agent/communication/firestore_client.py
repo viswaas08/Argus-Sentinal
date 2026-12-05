@@ -1,8 +1,17 @@
 from __future__ import annotations
 
+import random
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import requests
+
+
+class FirestoreApiError(RuntimeError):
+    def __init__(self, status_code: int, category: str, message: str) -> None:
+        super().__init__(f"Firestore {category} ({status_code}): {message}")
+        self.status_code = status_code
+        self.category = category
 
 
 def _to_firestore_value(val: Any) -> Dict[str, Any]:
@@ -56,15 +65,35 @@ def decode_document(doc: Dict[str, Any]) -> Dict[str, Any]:
     name = doc.get("name", "")
     if name:
         out["id"] = name.rsplit("/", 1)[-1]
+    if "updateTime" in doc:
+        out["updateTime"] = doc["updateTime"]
     return out
 
 
-class FirestoreRestClient:
-    """Firestore REST API client for Host Agent telemetry, heartbeats, and commands."""
+def _classify_http_error(status_code: int) -> tuple[str, bool]:
+    if status_code == 401:
+        return ("unauthenticated", False)
+    if status_code == 403:
+        return ("permission_denied", False)
+    if status_code == 404:
+        return ("not_found", False)
+    if status_code == 400:
+        return ("invalid_argument", False)
+    if status_code == 429:
+        return ("quota_exceeded", True)
+    if status_code >= 500:
+        return ("server_unavailable", True)
+    return ("http_error", False)
 
-    def __init__(self, project_id: str, id_token: str = "") -> None:
+
+class FirestoreRestClient:
+    """Firestore REST API client with explicit updateMask, error classification, and bounded retries."""
+
+    def __init__(self, project_id: str, id_token: str = "", max_retries: int = 2) -> None:
         self.project_id = project_id
         self.id_token = id_token
+        self.max_retries = max_retries
+        self.session = requests.Session()
         self.base_url = (
             f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents"
         )
@@ -72,40 +101,88 @@ class FirestoreRestClient:
     def _headers(self) -> Dict[str, str]:
         return {"Authorization": f"Bearer {self.id_token}", "Content-Type": "application/json"}
 
+    def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Optional[List[tuple[str, str]]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+    ) -> requests.Response:
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                resp = self.session.request(
+                    method,
+                    url,
+                    headers=self._headers(),
+                    params=params,
+                    json=json_body,
+                    timeout=15,
+                )
+                if resp.ok:
+                    return resp
+                category, retryable = _classify_http_error(resp.status_code)
+                err = FirestoreApiError(resp.status_code, category, resp.reason or category)
+                if not retryable or attempt >= self.max_retries:
+                    raise err
+                last_exc = err
+            except requests.RequestException as exc:
+                last_exc = exc
+                if attempt >= self.max_retries:
+                    raise
+            time.sleep((2 ** attempt) * 0.2 + random.uniform(0, 0.1))
+        raise last_exc  # pragma: no cover
+
     def get_document(self, doc_path: str) -> Dict[str, Any]:
-        resp = requests.get(f"{self.base_url}/{doc_path}", headers=self._headers(), timeout=15)
-        resp.raise_for_status()
+        resp = self._request("GET", f"{self.base_url}/{doc_path}")
+        return decode_document(resp.json())
+
+    def patch_document(
+        self,
+        doc_path: str,
+        payload: Dict[str, Any],
+        update_mask_fields: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        fields = update_mask_fields if update_mask_fields is not None else list(payload.keys())
+        params = [("updateMask.fieldPaths", f) for f in fields]
+        resp = self._request(
+            "PATCH",
+            f"{self.base_url}/{doc_path}",
+            params=params,
+            json_body={"fields": encode_fields(payload)},
+        )
         return decode_document(resp.json())
 
     def set_document(self, doc_path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        resp = requests.patch(
-            f"{self.base_url}/{doc_path}",
-            headers=self._headers(),
-            json={"fields": encode_fields(payload)},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        return decode_document(resp.json())
+        return self.patch_document(doc_path, payload, update_mask_fields=list(payload.keys()))
 
     def send_heartbeat(self, org_id: str, agent_id: str, os_info: Dict[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        self.set_document(
+        heartbeat_fields = {
+            "lastHeartbeat": now,
+            "hostname": os_info.get("hostname", ""),
+            "os": os_info.get("os", ""),
+            "osVersion": os_info.get("osVersion", ""),
+            "agentVersion": os_info.get("agentVersion", ""),
+            "uptimeSeconds": os_info.get("uptimeSeconds", 0),
+        }
+        self.patch_document(
             f"organizations/{org_id}/agents/{agent_id}",
-            {
-                "lastHeartbeat": now,
-                "hostname": os_info.get("hostname", ""),
-                "os": os_info.get("os", ""),
-                "osVersion": os_info.get("osVersion", ""),
-                "agentVersion": os_info.get("agentVersion", ""),
-                "uptimeSeconds": os_info.get("uptimeSeconds", 0),
-            },
+            heartbeat_fields,
+            update_mask_fields=list(heartbeat_fields.keys()),
         )
 
     def upload_metric(self, org_id: str, record_id: str, payload: Dict[str, Any]) -> None:
-        self.set_document(f"organizations/{org_id}/metrics/{record_id}", payload)
+        self.patch_document(
+            f"organizations/{org_id}/metrics/{record_id}",
+            payload,
+            update_mask_fields=list(payload.keys()),
+        )
 
     def poll_approved_commands(self, org_id: str, agent_id: str) -> List[Dict[str, Any]]:
         query_url = f"https://firestore.googleapis.com/v1/projects/{self.project_id}/databases/(default)/documents/organizations/{org_id}:runQuery"
+        now_iso = datetime.now(timezone.utc).isoformat()
         structured_query = {
             "structuredQuery": {
                 "from": [{"collectionId": "remote_commands"}],
@@ -127,14 +204,21 @@ class FirestoreRestClient:
                                     "value": {"stringValue": "approved"},
                                 }
                             },
+                            {
+                                "fieldFilter": {
+                                    "field": {"fieldPath": "expiresAt"},
+                                    "op": "GREATER_THAN",
+                                    "value": {"stringValue": now_iso},
+                                }
+                            },
                         ],
                     }
                 },
+                "orderBy": [{"field": {"fieldPath": "expiresAt"}, "direction": "ASCENDING"}],
                 "limit": 10,
             }
         }
-        resp = requests.post(query_url, headers=self._headers(), json=structured_query, timeout=15)
-        resp.raise_for_status()
+        resp = self._request("POST", query_url, json_body=structured_query)
         results: List[Dict[str, Any]] = []
         for item in resp.json():
             if "document" in item:

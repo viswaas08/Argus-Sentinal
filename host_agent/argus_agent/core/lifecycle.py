@@ -12,7 +12,7 @@ from argus_agent.collectors.app_collector import check_http_endpoints
 from argus_agent.collectors.db_collector import check_databases
 from argus_agent.collectors.system_collector import SystemCollector
 from argus_agent.communication.firestore_client import FirestoreRestClient
-from argus_agent.core.config import AgentConfig
+from argus_agent.core.config import AgentConfig, is_enrolled_config_valid, load_agent_config
 from argus_agent.recovery.executor import execute_approved_command
 from argus_agent.security.credentials import CredentialStore
 from argus_agent.storage.offline_queue import OfflineQueue
@@ -26,7 +26,7 @@ def run_agent_loop(
     config: AgentConfig | None = None,
     stop_check: Callable[[], bool] | None = None,
 ) -> None:
-    cfg = config or AgentConfig()
+    cfg = config or load_agent_config()
     cred_store = CredentialStore(cfg.data_dir / "credentials.json")
     queue = OfflineQueue(cfg.data_dir / "telemetry.db", max_rows=cfg.offline_queue_max_rows)
     collector = SystemCollector()
@@ -36,10 +36,14 @@ def run_agent_loop(
         cfg.agent_id = cfg.agent_id or creds.get("agentId", "")
         cfg.org_id = cfg.org_id or creds.get("orgId", "")
 
+    enrolled_ready = is_enrolled_config_valid(cfg, creds)
+    if not enrolled_ready:
+        logger.info("Agent is running in un-enrolled standby mode (awaiting Connection Center enrollment).")
+
     auth_client = FirebaseAuthClient(cfg.firebase_api_key) if cfg.firebase_api_key else None
     fs_client = (
         FirestoreRestClient(cfg.firebase_project_id, creds.get("idToken", "") if creds else "")
-        if cfg.firebase_project_id
+        if enrolled_ready
         else None
     )
 

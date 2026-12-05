@@ -20,7 +20,7 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
   return invoke<T>(cmd, args);
 }
 
-function isTauriEnv(): boolean {
+export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
@@ -32,10 +32,10 @@ export async function detectSystem(): Promise<SystemInfo> {
   const os = ua.includes('linux') ? 'linux' : 'windows';
   return {
     os,
-    arch: 'x86_64',
-    supported: true,
-    hostname: 'local-workstation',
-    webview2Available: true,
+    arch: 'unknown',
+    supported: false,
+    hostname: 'browser-preview',
+    webview2Available: false,
   };
 }
 
@@ -47,40 +47,33 @@ export async function checkHostService(): Promise<ServiceStatus> {
     installed: false,
     running: false,
     version: '',
-    ipcEndpoint: osDefaultEndpoint(),
+    ipcEndpoint: '',
     healthy: false,
-    message: 'Argus Host Service is not installed yet.',
+    message: 'Connection Center desktop runtime is required to inspect the Host Service.',
   };
-}
-
-function osDefaultEndpoint(): string {
-  return typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('linux')
-    ? '/run/argus-agent/argus.sock'
-    : '\\\\.\\pipe\\argus-sentinel-agent';
 }
 
 export async function installHostService(): Promise<ServiceStatus> {
-  if (isTauriEnv()) {
-    return tauriInvoke<ServiceStatus>('install_host_service');
+  if (!isTauriEnv()) {
+    throw new Error(
+      'UNAVAILABLE: Connection Center desktop application is required to install the Host Service.'
+    );
   }
-  return {
-    installed: true,
-    running: true,
-    version: '1.0.0',
-    ipcEndpoint: osDefaultEndpoint(),
-    healthy: true,
-    message: 'Host Service installed and running.',
-  };
+  return tauriInvoke<ServiceStatus>('install_host_service');
 }
 
 export async function invokeHostIpc(
   operation: string,
   params: Record<string, unknown> = {}
 ): Promise<Record<string, unknown>> {
-  if (isTauriEnv()) {
-    return tauriInvoke<Record<string, unknown>>('invoke_host_ipc', {
-      req: { operation, params },
-    });
+  if (!isTauriEnv()) {
+    return {
+      ok: false,
+      operation,
+      error: 'UNAVAILABLE: Connection Center desktop runtime is required for local IPC.',
+    };
   }
-  return { ok: true, operation, params };
+  return tauriInvoke<Record<string, unknown>>('invoke_host_ipc', {
+    req: { operation, params },
+  });
 }
