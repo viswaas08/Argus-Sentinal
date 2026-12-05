@@ -258,6 +258,46 @@ service cloud.firestore {
           request.resource.data.actorUid == request.auth.uid;
         allow update, delete: if false;
       }
+
+      // Connection Center Integration Collections
+      match /integrations/{integrationId} {
+        allow read: if isMember(orgId) ||
+          isBoundAgent(orgId, resource.data.agentId) ||
+          isPlatformAdmin();
+        allow create: if (isOrgAdminOrOwner(orgId) || canApproveRecovery(orgId)) &&
+          request.resource.data.orgId == orgId &&
+          !('password' in request.resource.data) &&
+          !('apiKey' in request.resource.data) &&
+          !('accessToken' in request.resource.data);
+        allow update: if (isOrgAdminOrOwner(orgId) || canApproveRecovery(orgId) ||
+          isBoundAgent(orgId, resource.data.agentId) || isPlatformAdmin()) &&
+          !('password' in request.resource.data) &&
+          !('apiKey' in request.resource.data) &&
+          !('accessToken' in request.resource.data);
+        allow delete: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+      }
+
+      match /integration_discoveries/{discoveryId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) ||
+          isBoundAgent(orgId, request.resource.data.agentId) ||
+          isPlatformAdmin();
+      }
+
+      match /integration_health/{healthId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow write: if isOrgAdminOrOwner(orgId) ||
+          isBoundAgent(orgId, request.resource.data.agentId) ||
+          isPlatformAdmin();
+      }
+
+      match /integration_events/{eventId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create: if isMember(orgId) ||
+          isBoundAgent(orgId, request.resource.data.agentId) ||
+          isPlatformAdmin();
+        allow update, delete: if false;
+      }
     }
   }
 }

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Argus Sentinel",
+  "version": "1.0.0",
+  "identifier": "com.argussentinel.connectioncenter",
+  "build": {
+    "beforeDevCommand": "npm run dev --prefix ../connection-center",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build --prefix ../connection-center",
+    "frontendDist": "../connection-center/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Argus Sentinel Connection Center",
+        "width": 1160,
+        "height": 780,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' https://*.firebaseio.com https://*.googleapis.com; connect-src 'self' https://*.googleapis.com https://*.firebaseapp.com wss://*.firebaseio.com; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi", "deb", "rpm", "appimage"],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "perMachine"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "systemd"]
+      },
+      "rpm": {
+        "depends": ["webkit2gtk4.1", "gtk3", "systemd"]
+      }
+    },
+    "resources": [
+      "../installers/windows/install-argus.ps1",
+      "../installers/linux/install-argus.sh",
+      "../installers/linux/argus-agent.service"
+    ]
+  }
+}
