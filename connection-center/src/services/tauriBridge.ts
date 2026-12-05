@@ -15,6 +15,39 @@ export interface ServiceStatus {
   message: string;
 }
 
+export interface InstallDiagnostics {
+  failedStage?: string;
+  windowsErrorCode?: string;
+  powershellExitCode?: number | null;
+  stdout?: string;
+  stderr?: string;
+  expectedPath?: string;
+  actualPath?: string;
+  serviceRegistered?: boolean;
+  serviceRunning?: boolean;
+  logFile?: string;
+  message: string;
+  correctiveAction?: string;
+}
+
+export interface LogConfig {
+  enabled: boolean;
+  level: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR';
+  logDir: string;
+}
+
+export interface LogEntry {
+  timestamp: string;
+  level: string;
+  component: string;
+  action: string;
+  correlationId: string;
+  status: string;
+  durationMs?: number;
+  message: string;
+  errorCode?: string;
+}
+
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(cmd, args);
@@ -22,6 +55,17 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
 
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function parseInstallError(err: unknown): InstallDiagnostics {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as InstallDiagnostics;
+    if (parsed && parsed.message) return parsed;
+  } catch {
+    // Not structured JSON
+  }
+  return { message: raw };
 }
 
 export async function detectSystem(): Promise<SystemInfo> {
@@ -76,4 +120,47 @@ export async function invokeHostIpc(
   return tauriInvoke<Record<string, unknown>>('invoke_host_ipc', {
     req: { operation, params },
   });
+}
+
+export async function getLogConfig(): Promise<LogConfig> {
+  if (!isTauriEnv()) {
+    return { enabled: true, level: 'INFO', logDir: 'C:\\ProgramData\\ArgusSentinel\\logs' };
+  }
+  return tauriInvoke<LogConfig>('get_log_config');
+}
+
+export async function setLogConfig(enabled: boolean, level: LogConfig['level']): Promise<LogConfig> {
+  if (!isTauriEnv()) {
+    throw new Error('UNAVAILABLE: Connection Center desktop runtime is required.');
+  }
+  return tauriInvoke<LogConfig>('set_log_config', { enabled, level });
+}
+
+export async function readLogs(
+  stream: string,
+  minLevel?: string,
+  search?: string,
+  limit: number = 200
+): Promise<LogEntry[]> {
+  if (!isTauriEnv()) return [];
+  return tauriInvoke<LogEntry[]>('read_logs', {
+    stream,
+    minLevel: minLevel || null,
+    search: search || null,
+    limit,
+  });
+}
+
+export async function exportLogs(): Promise<string> {
+  if (!isTauriEnv()) {
+    throw new Error('UNAVAILABLE: Connection Center desktop runtime is required.');
+  }
+  return tauriInvoke<string>('export_logs');
+}
+
+export async function clearLogs(): Promise<void> {
+  if (!isTauriEnv()) {
+    throw new Error('UNAVAILABLE: Connection Center desktop runtime is required.');
+  }
+  await tauriInvoke<void>('clear_logs');
 }

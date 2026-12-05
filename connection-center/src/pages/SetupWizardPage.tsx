@@ -5,6 +5,8 @@ import {
   detectSystem,
   installHostService,
   invokeHostIpc,
+  parseInstallError,
+  type InstallDiagnostics,
   type ServiceStatus,
   type SystemInfo,
 } from '../services/tauriBridge';
@@ -19,11 +21,11 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
   const [step, setStep] = useState<WizardStep>('welcome');
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [svcStatus, setSvcStatus] = useState<ServiceStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = useState<InstallDiagnostics | null>(null);
   const [busy, setBusy] = useState(false);
 
   const runCompatibilityCheck = async () => {
-    setError(null);
+    setDiagnostics(null);
     setBusy(true);
     try {
       const sys = await detectSystem();
@@ -40,14 +42,14 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
       }
       setStep('compatibility');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Compatibility check failed');
+      setDiagnostics(parseInstallError(err));
     } finally {
       setBusy(false);
     }
   };
 
   const installAndVerifyService = async () => {
-    setError(null);
+    setDiagnostics(null);
     setStep('progress');
     setBusy(true);
     try {
@@ -57,14 +59,16 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
       }
       const ipc = await invokeHostIpc('get_service_status');
       if (!ipc.ok) {
-        throw new Error('Authenticated IPC handshake failed after installation');
+        throw new Error(
+          String(ipc.error || 'Authenticated IPC handshake failed after installation')
+        );
       }
       const sys = sysInfo || (await detectSystem());
       setSvcStatus(installedSvc);
       setStep('verified');
       onServiceVerified(sys, installedSvc);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Service installation failed');
+      setDiagnostics(parseInstallError(err));
       setStep('install_required');
     } finally {
       setBusy(false);
@@ -72,17 +76,40 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
   };
 
   const repairOrRollback = async () => {
-    setError(null);
+    setDiagnostics(null);
     await invokeHostIpc('request_safe_service_restart', { mode: 'repair' });
     await installAndVerifyService();
   };
 
   return (
     <div className="max-w-3xl space-y-6">
-      {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-300">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
+      {diagnostics && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200 space-y-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-rose-300">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{diagnostics.message}</span>
+          </div>
+          <div className="grid gap-1 sm:grid-cols-2 text-[11px] text-rose-200/90">
+            {diagnostics.failedStage && <p>Failed Stage: <code>{diagnostics.failedStage}</code></p>}
+            {diagnostics.windowsErrorCode && <p>Windows Error: <code>{diagnostics.windowsErrorCode}</code></p>}
+            {diagnostics.powershellExitCode !== undefined && diagnostics.powershellExitCode !== null && (
+              <p>Exit Code: <code>{diagnostics.powershellExitCode}</code></p>
+            )}
+            {diagnostics.expectedPath && <p>Expected Path: <code>{diagnostics.expectedPath}</code></p>}
+            {diagnostics.actualPath && <p>Actual Path: <code>{diagnostics.actualPath}</code></p>}
+            {diagnostics.serviceRegistered !== undefined && (
+              <p>Service Registered: {String(diagnostics.serviceRegistered)}</p>
+            )}
+            {diagnostics.serviceRunning !== undefined && (
+              <p>Service Running: {String(diagnostics.serviceRunning)}</p>
+            )}
+            {diagnostics.logFile && <p>Log File: <code>{diagnostics.logFile}</code></p>}
+          </div>
+          {diagnostics.correctiveAction && (
+            <p className="font-medium text-amber-200">
+              Suggested Action: {diagnostics.correctiveAction}
+            </p>
+          )}
         </div>
       )}
 
@@ -151,7 +178,7 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
           <p className="text-sm text-slate-400">
             Administrator / sudo authorization is requested only for service installation. Once
             installed, the service runs under a least-privilege account and communicates via{' '}
-            <code>{svcStatus?.ipcEndpoint}</code>.
+            <code>{svcStatus?.ipcEndpoint || 'local IPC'}</code>.
           </p>
           <div className="flex flex-wrap gap-3">
             <button
@@ -159,7 +186,7 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
               disabled={busy}
               className="rounded-lg bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950"
             >
-              Install & Verify Host Service
+              {diagnostics ? 'Retry Installation' : 'Install & Verify Host Service'}
             </button>
             <button
               onClick={repairOrRollback}
@@ -177,7 +204,7 @@ export function SetupWizardPage({ onServiceVerified }: SetupWizardProps) {
           <RefreshCw className="mx-auto h-8 w-8 animate-spin text-cyan-400" />
           <h2 className="mt-4 text-lg font-semibold">Installing & Verifying Host Service...</h2>
           <p className="mt-1 text-xs text-slate-400">
-            Configuring startup service, local IPC ACLs, and running health handshake.
+            Validating bundled binary, registering Windows/Linux service, and verifying IPC handshake.
           </p>
         </div>
       )}

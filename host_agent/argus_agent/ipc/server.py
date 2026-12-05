@@ -16,6 +16,7 @@ from argus_agent import __version__
 from argus_agent.collectors.system_collector import SystemCollector
 from argus_agent.connectors.builtin_connectors import build_default_registry
 from argus_agent.core.config import AgentConfig
+from argus_agent.core.logging_system import StructuredLogger
 from argus_agent.core.service_manager import get_service_status
 
 ALLOWED_IPC_OPERATIONS: Set[str] = {
@@ -50,11 +51,12 @@ class IpcResponseModel(BaseModel):
 class LocalIpcRouter:
     """Strict allowlisted IPC request router with constant-time token verification."""
 
-    def __init__(self, expected_token: str) -> None:
+    def __init__(self, expected_token: str, slog: StructuredLogger | None = None) -> None:
         if len(expected_token) < 8:
             raise ValueError("IPC auth token must be at least 8 characters")
         self._expected_token = expected_token
         self._handlers: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {}
+        self._slog = slog or StructuredLogger()
 
     def register(
         self, operation: str, handler: Callable[[Dict[str, Any]], Dict[str, Any]]
@@ -64,6 +66,10 @@ class LocalIpcRouter:
         self._handlers[operation] = handler
 
     def handle_raw(self, raw_json: str) -> str:
+        import time
+
+        t0 = time.perf_counter()
+        corr = self._slog.new_correlation_id()
         if len(raw_json) > 65536:
             return IpcResponseModel(
                 ok=False, operation="unknown", error="Payload exceeds 64KB limit"
@@ -72,16 +78,19 @@ class LocalIpcRouter:
         try:
             req = IpcRequestModel.model_validate_json(raw_json)
         except Exception as exc:
+            self._slog.log("ipc", "WARNING", "ipc-server", "parse_request", f"Invalid schema: {exc}", correlation_id=corr, status="failed")
             return IpcResponseModel(
                 ok=False, operation="unknown", error=f"Invalid request schema: {exc}"
             ).model_dump_json()
 
         if not hmac.compare_digest(req.auth_token, self._expected_token):
+            self._slog.log("ipc", "WARNING", "ipc-server", req.operation, "Unauthorized IPC client", correlation_id=corr, status="rejected", error_code="UNAUTHORIZED")
             return IpcResponseModel(
                 ok=False, operation=req.operation, error="Unauthorized IPC client"
             ).model_dump_json()
 
         if req.operation not in ALLOWED_IPC_OPERATIONS:
+            self._slog.log("ipc", "WARNING", "ipc-server", req.operation, "Forbidden IPC operation", correlation_id=corr, status="rejected", error_code="FORBIDDEN")
             return IpcResponseModel(
                 ok=False,
                 operation=req.operation,
@@ -98,8 +107,12 @@ class LocalIpcRouter:
 
         try:
             data = handler(req.params)
+            dur = (time.perf_counter() - t0) * 1000
+            self._slog.log("ipc", "DEBUG", "ipc-server", req.operation, f"IPC {req.operation} succeeded", correlation_id=corr, status="ok", duration_ms=dur)
             return IpcResponseModel(ok=True, operation=req.operation, data=data).model_dump_json()
         except Exception as exc:
+            dur = (time.perf_counter() - t0) * 1000
+            self._slog.log("ipc", "ERROR", "ipc-server", req.operation, f"IPC {req.operation} failed: {exc}", correlation_id=corr, status="failed", duration_ms=dur)
             return IpcResponseModel(
                 ok=False, operation=req.operation, error=str(exc)
             ).model_dump_json()

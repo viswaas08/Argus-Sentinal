@@ -4,6 +4,7 @@ import { SetupWizardPage } from './pages/SetupWizardPage';
 import { RegistrationPage, type RegisteredMachineInfo } from './pages/RegistrationPage';
 import { IntegrationCenterPage } from './pages/IntegrationCenterPage';
 import { UpdatesLifecyclePage } from './pages/UpdatesLifecyclePage';
+import { DiagnosticsLogsPage } from './pages/DiagnosticsLogsPage';
 import type { ServiceStatus, SystemInfo } from './services/tauriBridge';
 
 type DesktopSection =
@@ -97,15 +98,7 @@ export function App() {
             </p>
           </div>
         )}
-        {section === 'diagnostics' && (
-          <div className="max-w-3xl space-y-3">
-            <h2 className="text-2xl font-bold">Diagnostics & Security</h2>
-            <p className="text-sm text-slate-400">
-              Connection Center runs as interactive user; privileged monitoring executes inside the
-              least-privilege Host Service over authenticated local IPC.
-            </p>
-          </div>
-        )}
+        {section === 'diagnostics' && <DiagnosticsLogsPage serviceStatus={serviceStatus} />}
         {section === 'updates' && <UpdatesLifecyclePage serviceStatus={serviceStatus} />}
       </main>
     </div>

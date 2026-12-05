@@ -1,3 +1,5 @@
+mod logging;
+
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -47,6 +49,16 @@ const ALLOWED_IPC_OPS: &[&str] = &[
     "request_safe_service_restart",
 ];
 
+fn resolve_resource(resource_dir: &PathBuf, candidates: &[&str]) -> Option<PathBuf> {
+    for rel in candidates {
+        let p = resource_dir.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 fn read_ipc_token() -> Result<String, String> {
     #[cfg(target_os = "windows")]
     let path = {
@@ -94,6 +106,17 @@ fn detect_system() -> SystemInfo {
     #[cfg(not(target_os = "windows"))]
     let webview2_available = true;
 
+    logging::write_event(
+        "connection-center",
+        "INFO",
+        "connection-center",
+        "detect_system",
+        "sys-detect",
+        "ok",
+        &format!("Detected OS={} arch={} webview2={}", os, arch, webview2_available),
+        None,
+    );
+
     SystemInfo {
         os,
         arch,
@@ -106,7 +129,7 @@ fn detect_system() -> SystemInfo {
 #[tauri::command]
 fn check_host_service() -> ServiceStatus {
     #[cfg(target_os = "windows")]
-    {
+    let status = {
         let out = Command::new("sc.exe").args(["query", "ArgusHostAgent"]).output();
         match out {
             Ok(o) if o.status.success() => {
@@ -134,9 +157,9 @@ fn check_host_service() -> ServiceStatus {
                 message: "ArgusHostAgent Windows Service is not installed".to_string(),
             },
         }
-    }
+    };
     #[cfg(target_os = "linux")]
-    {
+    let status = {
         let out = Command::new("systemctl")
             .args(["is-active", "argus-agent.service"])
             .output();
@@ -153,22 +176,44 @@ fn check_host_service() -> ServiceStatus {
                 "argus-agent.service is not active".to_string()
             },
         }
-    }
+    };
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        ServiceStatus {
-            installed: false,
-            running: false,
-            version: "".to_string(),
-            ipc_endpoint: "".to_string(),
-            healthy: false,
-            message: "Unsupported OS".to_string(),
-        }
-    }
+    let status = ServiceStatus {
+        installed: false,
+        running: false,
+        version: "".to_string(),
+        ipc_endpoint: "".to_string(),
+        healthy: false,
+        message: "Unsupported OS".to_string(),
+    };
+
+    logging::write_event(
+        "connection-center",
+        "DEBUG",
+        "connection-center",
+        "check_host_service",
+        "svc-check",
+        if status.healthy { "ok" } else { "unhealthy" },
+        &status.message,
+        None,
+    );
+    status
 }
 
 #[tauri::command]
 fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> {
+    let corr_id = format!("inst-{}", logging::iso_now());
+    logging::write_event(
+        "installer",
+        "INFO",
+        "connection-center",
+        "install_host_service_start",
+        &corr_id,
+        "started",
+        "Initiating Host Service installation",
+        None,
+    );
+
     let resource_dir = app
         .path()
         .resource_dir()
@@ -176,27 +221,155 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
 
     #[cfg(target_os = "windows")]
     {
-        let script = resource_dir.join("install-argus.ps1");
-        let binary = resource_dir.join("argus-agent.exe");
+        let script = resolve_resource(
+            &resource_dir,
+            &[
+                "_up_/installers/windows/install-argus.ps1",
+                "installers/windows/install-argus.ps1",
+                "install-argus.ps1",
+            ],
+        )
+        .ok_or_else(|| {
+            let msg = format!(
+                "Missing bundled PowerShell installer in {}",
+                resource_dir.display()
+            );
+            logging::write_event(
+                "installer",
+                "ERROR",
+                "connection-center",
+                "locate_installer_script",
+                &corr_id,
+                "failed",
+                &msg,
+                Some("MISSING_INSTALLER_SCRIPT"),
+            );
+            serde_json::json!({
+                "failedStage": "locate_installer_script",
+                "message": msg,
+                "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
+                "correctiveAction": "Reinstall Argus Connection Center from the official setup package."
+            })
+            .to_string()
+        })?;
+
+        let binary = resolve_resource(
+            &resource_dir,
+            &[
+                "resources/argus-agent.exe",
+                "argus-agent.exe",
+                "_up_/src-tauri/resources/argus-agent.exe",
+            ],
+        )
+        .ok_or_else(|| {
+            let msg = format!(
+                "Missing bundled argus-agent.exe in {}",
+                resource_dir.display()
+            );
+            logging::write_event(
+                "installer",
+                "ERROR",
+                "connection-center",
+                "locate_agent_binary",
+                &corr_id,
+                "failed",
+                &msg,
+                Some("MISSING_AGENT_BINARY"),
+            );
+            serde_json::json!({
+                "failedStage": "locate_agent_binary",
+                "message": msg,
+                "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
+                "correctiveAction": "Reinstall Argus Connection Center; the bundled Host Agent binary is missing."
+            })
+            .to_string()
+        })?;
+
+        let result_json = std::env::temp_dir().join(format!("argus-install-{}.json", corr_id));
         let ps_args = format!(
-            "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{}\" -LocalBinaryPath \"{}\"'",
+            "$p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{}\" -LocalBinaryPath \"{}\" -CorrelationId \"{}\" -ResultJsonPath \"{}\"'; exit $p.ExitCode",
             script.display(),
-            binary.display()
+            binary.display(),
+            corr_id,
+            result_json.display()
         );
-        let status = Command::new("powershell.exe")
+        let output = Command::new("powershell.exe")
             .args(["-NoProfile", "-Command", &ps_args])
-            .status()
-            .map_err(|e| format!("Failed to launch elevated Windows installer: {}", e))?;
-        if !status.success() {
-            return Err("Elevated Windows service installation did not complete".to_string());
+            .output()
+            .map_err(|e| {
+                serde_json::json!({
+                    "failedStage": "elevation_launch",
+                    "message": format!("Failed to launch elevated PowerShell: {}", e),
+                    "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
+                    "correctiveAction": "Accept the UAC prompt to authorize service installation."
+                })
+                .to_string()
+            })?;
+
+        let structured = std::fs::read_to_string(&result_json).ok();
+        let _ = std::fs::remove_file(&result_json);
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            logging::write_event(
+                "installer",
+                "ERROR",
+                "connection-center",
+                "install_host_service_failed",
+                &corr_id,
+                "failed",
+                &format!("Installer exited with {:?}: {}", output.status.code(), stderr),
+                output.status.code().map(|c| c.to_string()).as_deref(),
+            );
+            if let Some(raw) = structured {
+                return Err(raw);
+            }
+            return Err(serde_json::json!({
+                "failedStage": "elevated_powershell",
+                "powershellExitCode": output.status.code(),
+                "stdout": stdout,
+                "stderr": stderr,
+                "expectedPath": r"C:\Program Files\ArgusSentinel\argus-agent.exe",
+                "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
+                "message": "Elevated service installation failed or UAC was cancelled.",
+                "correctiveAction": "Click Retry Installation and accept the Windows Administrator UAC prompt."
+            })
+            .to_string());
         }
-        Ok(check_host_service())
+
+        let svc = check_host_service();
+        if !svc.installed || !svc.running || !svc.healthy {
+            return Err(serde_json::json!({
+                "failedStage": "verify_service_running",
+                "serviceRegistered": svc.installed,
+                "serviceRunning": svc.running,
+                "message": svc.message,
+                "logFile": logging::default_log_dir().join("installer.log").to_string_lossy(),
+                "correctiveAction": "Check C:\\ProgramData\\ArgusSentinel\\logs\\installer.log and retry."
+            })
+            .to_string());
+        }
+        Ok(svc)
     }
 
     #[cfg(target_os = "linux")]
     {
-        let script = resource_dir.join("install-argus.sh");
-        let binary = resource_dir.join("argus-agent");
+        let script = resolve_resource(
+            &resource_dir,
+            &[
+                "_up_/installers/linux/install-argus.sh",
+                "installers/linux/install-argus.sh",
+                "install-argus.sh",
+            ],
+        )
+        .ok_or_else(|| "Missing bundled Linux install-argus.sh".to_string())?;
+        let binary = resolve_resource(
+            &resource_dir,
+            &["resources/argus-agent", "argus-agent"],
+        )
+        .ok_or_else(|| "Missing bundled argus-agent binary".to_string())?;
+
         let status = Command::new("pkexec")
             .args([
                 "bash",
@@ -221,6 +394,16 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
 #[tauri::command]
 fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
     if !ALLOWED_IPC_OPS.contains(&req.operation.as_str()) {
+        logging::write_event(
+            "ipc",
+            "WARNING",
+            "connection-center",
+            &req.operation,
+            "ipc-deny",
+            "rejected",
+            "Rejected non-allowlisted IPC operation",
+            Some("FORBIDDEN_IPC_OP"),
+        );
         return Err(format!("IPC operation '{}' is not in allowlist", req.operation));
     }
 
@@ -238,7 +421,19 @@ fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
             .read(true)
             .write(true)
             .open(r"\\.\pipe\argus-sentinel-agent")
-            .map_err(|e| format!("Failed to connect to Host Service Named Pipe: {}", e))?;
+            .map_err(|e| {
+                logging::write_event(
+                    "ipc",
+                    "ERROR",
+                    "connection-center",
+                    &req.operation,
+                    "ipc-conn",
+                    "failed",
+                    &format!("Named pipe connection failed: {}", e),
+                    Some("IPC_CONNECT_FAILED"),
+                );
+                format!("Failed to connect to Host Service Named Pipe: {}", e)
+            })?;
         pipe.write_all(payload.as_bytes())
             .map_err(|e| format!("Failed to write to Named Pipe: {}", e))?;
         let mut buf = String::new();
@@ -266,18 +461,83 @@ fn invoke_host_ipc(req: IpcRequest) -> Result<serde_json::Value, String> {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let raw_resp = String::new();
 
-    serde_json::from_str::<serde_json::Value>(&raw_resp)
-        .map_err(|e| format!("Invalid JSON response from Host Service IPC: {}", e))
+    let parsed: serde_json::Value = serde_json::from_str(&raw_resp)
+        .map_err(|e| format!("Invalid JSON response from Host Service IPC: {}", e))?;
+    logging::write_event(
+        "ipc",
+        "DEBUG",
+        "connection-center",
+        &req.operation,
+        "ipc-call",
+        if parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            "ok"
+        } else {
+            "failed"
+        },
+        &format!("IPC operation '{}' completed", req.operation),
+        None,
+    );
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn get_log_config() -> logging::LogConfig {
+    logging::load_log_config()
+}
+
+#[tauri::command]
+fn set_log_config(enabled: bool, level: String) -> Result<logging::LogConfig, String> {
+    logging::save_log_config(enabled, &level)
+}
+
+#[tauri::command]
+fn read_logs(
+    stream: String,
+    min_level: Option<String>,
+    search: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    logging::read_allowlisted_logs(
+        &stream,
+        min_level.as_deref(),
+        search.as_deref(),
+        limit.unwrap_or(200),
+    )
+}
+
+#[tauri::command]
+fn export_logs() -> Result<String, String> {
+    logging::export_redacted_bundle()
+}
+
+#[tauri::command]
+fn clear_logs() -> Result<(), String> {
+    logging::clear_all_logs()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    logging::write_event(
+        "connection-center",
+        "INFO",
+        "connection-center",
+        "app_startup",
+        "startup",
+        "ok",
+        "Argus Sentinel Connection Center started",
+        None,
+    );
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             detect_system,
             check_host_service,
             install_host_service,
-            invoke_host_ipc
+            invoke_host_ipc,
+            get_log_config,
+            set_log_config,
+            read_logs,
+            export_logs,
+            clear_logs
         ])
         .run(tauri::generate_context!())
         .expect("error while running Argus Sentinel Connection Center");

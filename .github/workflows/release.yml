@@ -62,7 +62,7 @@ jobs:
         run: |
           npx --yes @tauri-apps/cli@^2 build
 
-      - name: Validate Windows installer outputs & generate SHA-256 manifest
+      - name: Validate Windows installer outputs & bundled resources
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts\windows | Out-Null
@@ -70,6 +70,11 @@ jobs:
           if ($installers.Count -eq 0) {
             throw "No Windows .exe or .msi installers were generated!"
           }
+          if (-not (Test-Path src-tauri\resources\argus-agent.exe -PathType Leaf)) {
+            throw "Packaged argus-agent.exe missing from src-tauri\resources"
+          }
+          & .\src-tauri\resources\argus-agent.exe --version
+          & .\src-tauri\resources\argus-agent.exe --health
           foreach ($file in $installers) {
             if ($file.Length -le 0) { throw "Empty installer file: $($file.FullName)" }
             Copy-Item $file.FullName -Destination release-artifacts\windows\ -Force
