@@ -1,0 +1,37 @@
+ARGUS SENTINEL — 3.5-MINUTE PRESENTATION SPEECH
+====================================================
+
+[0:00 - 0:45] Opening & The Solution We Built
+--------------------------------------------
+Good morning/afternoon everyone. Today we are presenting Argus Sentinel — an enterprise infrastructure intelligence and human-gated recovery platform.
+
+Modern engineering teams face two major problems: first, raw monitoring tools flood operators with alerts without clear prioritization; second, allowing AI to run autonomous shell commands on servers creates unacceptable security risks.
+
+Our solution bridges that gap. Argus Sentinel provides continuous multi-tenant monitoring, Adaptation AI-powered incident prioritization and root-cause analysis, and a zero-trust, human-approved recovery workflow. Operators can connect applications via API Key auto-detection or pair simulated devices using single-use Agent Service registration keys, inspect live telemetry streams, and either approve an allowlisted recovery command or assign the incident to an engineer.
+
+
+[0:45 - 1:40] Technical Stack
+-----------------------------
+Let's look at the technical stack powering Argus Sentinel:
+- Frontend: Built with React, TypeScript, Vite, and Tailwind CSS using an Executive Light UI design system with Manrope, DM Sans, and IBM Plex Mono typography.
+- Authentication & Real-Time State: Powered by Firebase Authentication (Email/Password, Google OAuth, and Individual vs. Organization workspaces) and Cloud Firestore for real-time telemetry, incident, and audit synchronization.
+- Serverless AI Gateway: Implemented with Cloudflare Workers (and a Render Node.js/Express fallback).
+- Testing & Verification: Backed by 38 Vitest frontend unit tests and 102 Pytest backend and security boundary tests.
+
+
+[1:40 - 2:30] Cloud Architecture
+--------------------------------
+Now let's walk through our cloud architecture:
+1. Client Layer: The web application is deployed on Firebase Hosting at https://argus-sentinal.web.app.
+2. Multi-Tenant Data & Security Layer: Every organization and individual workspace is isolated in Cloud Firestore under organizations/{orgId} and protected by Firestore Security Rules — covering applications, continuous telemetry logs, incidents, recovery commands, and member roles.
+3. AI Proxy Layer: Because browser applications must never expose private API keys, all AI requests are routed over HTTPS through our Cloudflare Worker (cloudflare-ai-worker), which stores ADAPTION_API_KEY as an encrypted server-side secret, enforces CORS, and validates allowlisted recovery actions. Users can also permanently bind their Worker URL to their profile until they choose to unbind it.
+
+
+[2:30 - 3:30] Generative AI Integration & Closing
+-------------------------------------------------
+Finally, here is how Generative AI is integrated across the platform using AdaptationLabs (gemma-4-26b-a4b-it):
+1. Automatic Incident Prioritization: Whenever telemetry crosses anomaly thresholds, Adaptation AI scores the incident from P1 to P5 (1.00 to 5.00) across Severity, Business Impact, and Urgency, explaining its reasoning clearly on every incident card.
+2. Root-Cause & Remediation Advisory: Operators can run AI analysis to get probable root causes, confidence scores, and a recommended allowlisted recovery command — such as restarting a service or reconnecting a database pool.
+3. Dynamic Error Simulation & Usage Auditing: Our four simulated consoles — KernelWatch Linux, Windows Health, InfraPulse Fleet, and Agent Service — use Adaptation AI to generate randomized failure templates while logging every AI call in Settings and the Admin Console.
+
+Most importantly, AI advises and humans decide — ensuring fast, intelligent operations with complete human control. Thank you!

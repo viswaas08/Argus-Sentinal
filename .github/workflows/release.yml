@@ -1,0 +1,485 @@
+name: Argus Sentinel Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate synchronized release version and tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python scripts/sync_version.py --check --tag "${GITHUB_REF}"
+          else
+            python scripts/sync_version.py --check
+          fi
+
+  windows-x64:
+    needs: [version-preflight]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            frontend/package-lock.json
+            connection-center/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python dependencies & run Python tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt pyinstaller pywin32
+          pytest -v
+
+      - name: Run Rust unit tests
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Install, test, and build Web Dashboard (frontend)
+        env:
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET || secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID || secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || secrets.VITE_FIREBASE_APP_ID }}
+        run: |
+          npm ci --prefix frontend
+          npm test --prefix frontend
+          npm run build --prefix frontend
+          if ("$env:GITHUB_REF" -like "refs/tags/v*") {
+            python scripts/validate_firebase_env.py --app-dir frontend --check-dist
+          }
+
+      - name: Install, test, and build Connection Center UI
+        env:
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET || secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID || secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || secrets.VITE_FIREBASE_APP_ID }}
+        run: |
+          npm ci --prefix connection-center
+          npm test --prefix connection-center
+          npm run build --prefix connection-center
+          if ("$env:GITHUB_REF" -like "refs/tags/v*") {
+            python scripts/validate_firebase_env.py --app-dir connection-center --check-dist
+          }
+
+      - name: Package Windows Host Agent (PyInstaller) & verify binary
+        run: |
+          pyinstaller --clean --noconfirm installers/windows/argus_agent.spec
+          .\dist\argus-agent.exe --version
+          .\dist\argus-agent.exe --health
+          Copy-Item -Path .\dist\argus-agent.exe -Destination .\src-tauri\resources\argus-agent.exe -Force
+
+      - name: Preflight Tauri icons & resources
+        run: |
+          python scripts/validate_tauri_resources.py --require-binary
+
+      - name: Build Tauri Windows installers (NSIS & MSI)
+        run: |
+          npx --yes @tauri-apps/cli@^2 build
+
+      - name: Validate Windows installer outputs & bundled resources
+        shell: pwsh
+        run: |
+          $ver = (Get-Content VERSION -Raw).Trim()
+          New-Item -ItemType Directory -Force -Path release-artifacts\windows | Out-Null
+          $nsis = Get-ChildItem -Path src-tauri\target\release\bundle\nsis -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi = Get-ChildItem -Path src-tauri\target\release\bundle\msi -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsis -and -not $msi) {
+            throw "No Windows .exe or .msi installers were generated!"
+          }
+          if (-not (Test-Path src-tauri\resources\argus-agent.exe -PathType Leaf)) {
+            throw "Packaged argus-agent.exe missing from src-tauri\resources"
+          }
+          & .\src-tauri\resources\argus-agent.exe --version
+          & .\src-tauri\resources\argus-agent.exe --health
+          if ($nsis) {
+            if ($nsis.Length -le 0) { throw "Empty NSIS installer: $($nsis.FullName)" }
+            Copy-Item $nsis.FullName -Destination "release-artifacts\windows\Argus-Sentinel-Desktop-Setup-$ver-windows-x64.exe" -Force
+          }
+          if ($msi) {
+            if ($msi.Length -le 0) { throw "Empty MSI installer: $($msi.FullName)" }
+            Copy-Item $msi.FullName -Destination "release-artifacts\windows\Argus-Sentinel-Desktop-Setup-$ver-windows-x64.msi" -Force
+          }
+          Copy-Item .\dist\argus-agent.exe -Destination "release-artifacts\windows\Argus-Sentinel-Standalone-HostAgent-$ver-windows-x64.exe" -Force
+          python -c "from pathlib import Path; from scripts.build_release_manifest import generate_manifest; ver = Path('VERSION').read_text().strip(); files = list(Path('release-artifacts/windows').iterdir()); generate_manifest(ver, files, Path('release-artifacts/windows/manifest-windows-x64.json'))"
+          Get-FileHash release-artifacts\windows\* -Algorithm SHA256 | Format-Table -AutoSize
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-windows-x64
+          path: release-artifacts/windows/*
+          if-no-files-found: error
+
+  windows-install-integration:
+    needs: [windows-x64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: argus-windows-x64
+          path: downloaded-windows
+
+      - name: Install desktop package, run bundled Host Agent installer, & verify authenticated IPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "Windows OS: $([System.Environment]::OSVersion.VersionString)"
+          Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
+          $ps51Ver = & powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          Write-Host "Windows PowerShell 5.1: $ps51Ver"
+          if (Test-Path "C:\ProgramData\ArgusSentinel") {
+            Remove-Item -Recurse -Force "C:\ProgramData\ArgusSentinel"
+          }
+          $desktopSetup = Get-ChildItem -Path downloaded-windows -Filter "Argus-Sentinel-Desktop-Setup-*-windows-x64.exe" | Select-Object -First 1
+          if (-not $desktopSetup) {
+            throw "Recommended desktop installer Argus-Sentinel-Desktop-Setup-*-windows-x64.exe not found in downloaded-windows"
+          }
+          Write-Host "Installing desktop package silently: $($desktopSetup.Name)"
+          $setupProc = Start-Process -FilePath $desktopSetup.FullName -ArgumentList "/S" -Wait -PassThru
+          if ($setupProc.ExitCode -ne 0) {
+            throw "Desktop NSIS silent installation failed with exit code $($setupProc.ExitCode)"
+          }
+
+          $desktopRoot = @(
+            "C:\Program Files\Argus Sentinel",
+            "C:\Program Files (x86)\Argus Sentinel"
+          ) | Where-Object { Test-Path $_ -PathType Container } | Select-Object -First 1
+          if (-not $desktopRoot) {
+            throw "Installed Connection Center directory not found under Program Files"
+          }
+          Write-Host "Installed desktop directory: $desktopRoot"
+          if (-not (Test-Path (Join-Path $desktopRoot "argus-connection-center.exe") -PathType Leaf)) {
+            throw "argus-connection-center.exe missing from $desktopRoot"
+          }
+
+          $bundledAgent = @(
+            (Join-Path $desktopRoot "resources\argus-agent.exe"),
+            (Join-Path $desktopRoot "argus-agent.exe"),
+            (Join-Path $desktopRoot "_up_\src-tauri\resources\argus-agent.exe")
+          ) | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $bundledAgent) {
+            throw "Bundled argus-agent.exe not found inside $desktopRoot"
+          }
+
+          $bundledScript = @(
+            (Join-Path $desktopRoot "_up_\installers\windows\install-argus.ps1"),
+            (Join-Path $desktopRoot "installers\windows\install-argus.ps1"),
+            (Join-Path $desktopRoot "install-argus.ps1")
+          ) | Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $bundledScript) {
+            throw "Bundled install-argus.ps1 not found inside $desktopRoot"
+          }
+
+          $resultJson = Join-Path $env:TEMP "argus-ci-install-result.json"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bundledScript -LocalBinaryPath $bundledAgent -ResultJsonPath $resultJson -ServiceStartTimeoutSeconds 45
+          if ($LASTEXITCODE -ne 0) {
+            throw "Bundled install-argus.ps1 exited with code $LASTEXITCODE"
+          }
+          if (-not (Test-Path $resultJson)) {
+            throw "Installer did not produce result JSON at $resultJson"
+          }
+          $res = Get-Content $resultJson -Raw | ConvertFrom-Json
+          if (-not $res.ok -or -not $res.serviceRegistered -or -not $res.serviceRunning) {
+            throw "Installer result JSON indicated failure: $($res | ConvertTo-Json -Compress)"
+          }
+          $qc = (& sc.exe qc ArgusHostAgent | Out-String)
+          Write-Host $qc
+          if ($LASTEXITCODE -ne 0 -or $qc -notmatch 'argus-agent\.exe' -or $qc -notmatch '--service-run' -or $qc -notmatch 'LocalService' -or $qc -notmatch 'AUTO_START') {
+            throw "sc.exe qc ArgusHostAgent verification failed"
+          }
+          $query = (& sc.exe query ArgusHostAgent | Out-String)
+          Write-Host $query
+          if ($LASTEXITCODE -ne 0 -or $query -notmatch 'RUNNING') {
+            throw "ArgusHostAgent is not in RUNNING state"
+          }
+
+          # Verify Named Pipe IPC endpoint responds to authenticated requests
+          $pipeReady = $false
+          for ($i = 0; $i -lt 20; $i++) {
+            if (Test-Path "\\.\pipe\argus-sentinel-agent") {
+              $pipeReady = $true
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $pipeReady) {
+            throw "Named Pipe \\.\pipe\argus-sentinel-agent did not appear within timeout"
+          }
+          $tokenPath = "C:\ProgramData\ArgusSentinel\ipc_token"
+          $tokenReady = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            if (Test-Path $tokenPath) {
+              $tokenReady = $true
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $tokenReady) {
+            throw "IPC token file $tokenPath did not appear within timeout"
+          }
+          $ipcToken = (Get-Content $tokenPath -Raw).Trim()
+          foreach ($op in @("get_service_status", "get_machine_information", "list_integrations")) {
+            $reqId = "ci-req-$op"
+            $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", "argus-sentinel-agent", [System.IO.Pipes.PipeDirection]::InOut)
+            try {
+              $pipe.Connect(5000)
+              $reqObj = @{
+                protocolVersion = "1.0"
+                requestId = $reqId
+                correlationId = "ci-corr-$op"
+                operation = $op
+                auth_token = $ipcToken
+                params = @{}
+              }
+              $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($reqObj | ConvertTo-Json -Compress))
+              $lenBytes = [System.BitConverter]::GetBytes([uint32]$jsonBytes.Length)
+              if ([System.BitConverter]::IsLittleEndian) { [Array]::Reverse($lenBytes) }
+              $pipe.Write($lenBytes, 0, 4)
+              $pipe.Write($jsonBytes, 0, $jsonBytes.Length)
+              $pipe.Flush()
+
+              $hdr = New-Object byte[] 4
+              $hdrRead = 0
+              while ($hdrRead -lt 4) {
+                $n = $pipe.Read($hdr, $hdrRead, 4 - $hdrRead)
+                if ($n -le 0) { throw "EOF reading IPC response header for $op" }
+                $hdrRead += $n
+              }
+              if ([System.BitConverter]::IsLittleEndian) { [Array]::Reverse($hdr) }
+              $respLen = [System.BitConverter]::ToUInt32($hdr, 0)
+              if ($respLen -eq 0 -or $respLen -gt 65536) { throw "Invalid IPC frame length $respLen for $op" }
+              $body = New-Object byte[] $respLen
+              $bodyRead = 0
+              while ($bodyRead -lt $respLen) {
+                $n = $pipe.Read($body, $bodyRead, $respLen - $bodyRead)
+                if ($n -le 0) { throw "EOF reading IPC response body for $op" }
+                $bodyRead += $n
+              }
+              $respText = [System.Text.Encoding]::UTF8.GetString($body)
+              Write-Host "IPC [$op]: $respText"
+              $respObj = $respText | ConvertFrom-Json
+              if (-not $respObj.ok -or $respObj.protocolVersion -ne "1.0" -or $respObj.requestId -ne $reqId) {
+                throw "Framed IPC $op validation failed: $respText"
+              }
+            } finally {
+              $pipe.Dispose()
+            }
+          }
+          foreach ($logName in @("installer.log", "host-agent.log", "ipc.log")) {
+            $lp = Join-Path "C:\ProgramData\ArgusSentinel\logs" $logName
+            if (-not (Test-Path $lp -PathType Leaf)) {
+              throw "Expected log file was not created during clean Windows integration run: $lp"
+            }
+            if ((Get-Item $lp).Length -le 0) {
+              throw "Expected log file is empty: $lp"
+            }
+            Write-Host "Verified log file exists and non-empty: $lp"
+          }
+
+      - name: Upload Windows installation integration logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-install-integration-logs
+          path: C:\ProgramData\ArgusSentinel\logs\**\*
+          if-no-files-found: ignore
+
+      - name: Uninstall desktop package, cleanup service, and verify clean removal
+        if: always()
+        shell: pwsh
+        run: |
+          sc.exe stop ArgusHostAgent 2>$null | Out-Null
+          Start-Sleep -Seconds 2
+          sc.exe delete ArgusHostAgent 2>$null | Out-Null
+          foreach ($dir in @("C:\Program Files\Argus Sentinel", "C:\Program Files (x86)\Argus Sentinel")) {
+            $uninst = Join-Path $dir "uninstall.exe"
+            if (Test-Path $uninst -PathType Leaf) {
+              Start-Process -FilePath $uninst -ArgumentList "/S" -Wait -ErrorAction SilentlyContinue
+            }
+            Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          }
+          Remove-Item -Recurse -Force "C:\Program Files\ArgusSentinel" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "C:\ProgramData\ArgusSentinel" -ErrorAction SilentlyContinue
+          $svcAfter = (& sc.exe query ArgusHostAgent 2>&1 | Out-String)
+          if ($LASTEXITCODE -eq 0) {
+            throw "ArgusHostAgent service still exists after cleanup: $svcAfter"
+          }
+          if (Test-Path "C:\Program Files\ArgusSentinel") {
+            throw "C:\Program Files\ArgusSentinel still exists after cleanup"
+          }
+          exit 0
+
+  ubuntu-x64:
+    needs: [version-preflight]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            frontend/package-lock.json
+            connection-center/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Ubuntu Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm
+
+      - name: Install Python dependencies & run Python tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt pyinstaller
+          pytest -v
+
+      - name: Run Rust unit tests
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Install, test, and build Web Dashboard (frontend)
+        env:
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET || secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID || secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || secrets.VITE_FIREBASE_APP_ID }}
+        run: |
+          npm ci --prefix frontend
+          npm test --prefix frontend
+          npm run build --prefix frontend
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python scripts/validate_firebase_env.py --app-dir frontend --check-dist
+          fi
+
+      - name: Install, test, and build Connection Center UI
+        env:
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET || secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID || secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || secrets.VITE_FIREBASE_APP_ID }}
+        run: |
+          npm ci --prefix connection-center
+          npm test --prefix connection-center
+          npm run build --prefix connection-center
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python scripts/validate_firebase_env.py --app-dir connection-center --check-dist
+          fi
+
+      - name: Package Linux Host Agent (PyInstaller) & verify binary
+        run: |
+          pyinstaller --clean --noconfirm installers/linux/argus_agent_linux.spec
+          ./dist/argus-agent --version
+          ./dist/argus-agent --health
+          cp -f ./dist/argus-agent ./src-tauri/resources/argus-agent
+          chmod +x ./src-tauri/resources/argus-agent
+
+      - name: Preflight Tauri icons & resources
+        run: |
+          python scripts/validate_tauri_resources.py --require-binary
+
+      - name: Build Tauri Linux packages (DEB, RPM, AppImage)
+        run: |
+          npx --yes @tauri-apps/cli@^2 build
+
+      - name: Validate Linux package outputs & generate SHA-256 manifest
+        run: |
+          VER="$(cat VERSION | tr -d '[:space:]')"
+          mkdir -p release-artifacts/linux
+          FOUND=0
+          for ext in deb rpm AppImage; do
+            for f in src-tauri/target/release/bundle/$ext/*.$ext src-tauri/target/release/bundle/*/*.$ext; do
+              if [ -f "$f" ] && [ -s "$f" ]; then
+                cp -f "$f" release-artifacts/linux/
+                FOUND=$((FOUND + 1))
+              fi
+            done
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "Error: No Linux packages (.deb, .rpm, .AppImage) were generated!" >&2
+            exit 1
+          fi
+          cp -f ./dist/argus-agent "release-artifacts/linux/Argus-Sentinel-Standalone-HostAgent-${VER}-linux-x64"
+          cp -f installers/linux/argus-sentinel-server.sh release-artifacts/linux/
+          cp -f installers/linux/install-argus.sh release-artifacts/linux/
+          cp -f installers/linux/argus-agent.service release-artifacts/linux/
+          python -c "from pathlib import Path; from scripts.build_release_manifest import generate_manifest; ver = Path('VERSION').read_text().strip(); files = list(Path('release-artifacts/linux').iterdir()); generate_manifest(ver, files, Path('release-artifacts/linux/manifest-linux-x64.json'))"
+          sha256sum release-artifacts/linux/*
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-ubuntu-x64
+          path: release-artifacts/linux/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: [windows-x64, windows-install-integration, ubuntu-x64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          find dist-artifacts -type f ! -name "SHA256SUMS.txt" -exec sha256sum {} + > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist-artifacts/**/*
+            SHA256SUMS.txt

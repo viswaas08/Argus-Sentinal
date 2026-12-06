@@ -1,0 +1,260 @@
+ARGUS SENTINEL — PROJECT SUBMISSION SUMMARY
+===========================================
+Project Name       : Argus Sentinel (v1.0.10 from VERSION)
+Live Web App URL   : https://argus-sentinal.web.app
+GitHub Repository  : https://github.com/viswaas08/Argus-Sentinal
+
+================================================================================
+1. EXECUTIVE OVERVIEW
+================================================================================
+Argus Sentinel is a multi-tenant infrastructure observability, incident
+correlation, AI-assisted prioritization, and human-approved recovery control
+plane. It combines:
+- Deterministic monitoring, incident correlation, and 7-stage verified recovery.
+- Role-based multi-tenant workspaces (Individual owner workspaces and
+  Organization workspaces with per-system staff access assignment).
+- Advisory AdaptationLabs AI reasoning routed through a server-side AI proxy
+  deployed on Render (render-ai-proxy/) or Cloudflare Workers
+  (cloudflare-ai-worker/), keeping all private AI credentials off the client.
+- Cross-platform on-system Host Agent (host_agent/argus_agent/), AsyncIO AI
+  Runtime (argus_runtime/), and Desktop Connection Center (connection-center/
+  + src-tauri/).
+
+================================================================================
+2. CLOUD ARCHITECTURE & DEPLOYMENT TOPOLOGY
+================================================================================
+A. Frontend & Static Edge Hosting (Firebase Hosting)
+   - Stack      : React 19, Vite 6, TypeScript, Tailwind CSS v4, React Router 7
+   - Config     : firebase.json, .firebaserc, firebase/firebase.json
+   - Entrypoint : frontend/index.html, frontend/src/main.tsx, frontend/src/App.tsx
+   - Branding   : frontend/public/argus-logo.svg, argus-favicon.png,
+                  argus-og.jpg, manifest.webmanifest,
+                  frontend/src/components/ui/ArgusLogo.tsx
+   - Deployed   : https://argus-sentinal.web.app
+
+B. Identity & Multi-Tenant Cloud Data Plane (Firebase Auth + Cloud Firestore)
+   - Auth       : Email/Password and Google OAuth with browserPopupRedirectResolver
+                  and account selection (frontend/src/lib/firebase.ts,
+                  frontend/src/contexts/AuthContext.tsx).
+   - Database   : Cloud Firestore multi-tenant schema under organizations/{orgId}/:
+                  applications, simulatorSync, telemetry, incidents,
+                  recoveryExecutions, simulatorCommands, verificationResults,
+                  ai_analyses, members, invitations, agents, metrics, audit_logs.
+   - Security   : firebase/firestore.rules enforces isMember(orgId),
+                  isOrgAdminOrOwner(orgId), canApproveRecovery(orgId),
+                  isBoundAgent(orgId, agentId), and append-only audit_logs
+                  (allow update, delete: if false;).
+   - Indexes    : firebase/firestore.indexes.json.
+
+C. AI Backend Proxy Deployment on Render (render-ai-proxy/)
+   - Supporting Files :
+     - render-ai-proxy/package.json ("start": "node server.js", express, cors)
+     - render-ai-proxy/server.js (Node.js/Express gateway)
+   - Render Service Configuration :
+     - Root Directory    : render-ai-proxy
+     - Build Command     : npm install
+     - Start Command     : npm start
+     - Health Check Path : /health
+     - Env Variables     :
+       * ADAPTION_API_KEY  (required — AdaptationLabs secret key)
+       * ADAPTION_MODEL    (default: gemma-4-26b-a4b-it)
+       * ADAPTION_BASE_URL (default: https://api.prod.adaptionlabs.ai/api/v1)
+       * ALLOWED_ORIGINS   (default: https://argus-sentinal.web.app,http://localhost:5173)
+   - Endpoints Exposed :
+     - GET  /health         -> returns { ok, provider: "adaption-labs", available, model }
+     - POST /api/ai/analyze -> accepts bounded { applicationId, telemetry,
+                               learnedRules, allowlistedActions } and returns
+                               structured JSON { probableRootCause, predictedRisk,
+                               priorityBand, priorityScore, severity,
+                               businessImpact, urgency, priorityReason,
+                               recommendedActionId, reason, confidence }.
+   - Alternative Edge Proxy : cloudflare-ai-worker/src/index.js + wrangler.toml.
+   - Client Binding         : frontend/src/pages/ProfilePage.tsx binds the
+     deployed Render/Worker HTTPS URL via checkAiWorkerHealth(), setAiWorkerUrl(),
+     and bindAiWorkerUrl() (saved to users/{uid}.aiWorkerUrl).
+
+D. On-System AI Agent, Runtime & Desktop Connection Center
+   - Host Agent Package     : host_agent/argus_agent/ (pyproject.toml, cli.py)
+   - Python AI Runtime      : argus_runtime/argus_runtime/ (service_runner.py,
+                              orchestrator.py, api_gateway.py, contracts.py)
+   - Desktop App            : connection-center/ (React UI) + src-tauri/ (Rust)
+   - Windows Installers     : installers/windows/install-argus.ps1,
+                              install-runtime.ps1, uninstall-argus.ps1,
+                              uninstall-runtime.ps1, ArgusAgentSetup.iss
+   - Linux Installers       : installers/linux/install-argus.sh,
+                              install-runtime.sh, argus-agent.service,
+                              argus-runtime.service
+
+================================================================================
+3. COMPLETE WORKFLOWS & SUPPORTING FILES / SERVICES
+================================================================================
+
+WORKFLOW 1: AUTHENTICATION & INDIVIDUAL / ORGANIZATION WORKSPACE ROUTING
+------------------------------------------------------------------------
+1. User opens /login or /register (frontend/src/pages/AuthPage.tsx).
+2. User selects Workspace Type: "Individual" or "Organization", and signs in
+   via Email/Password or Google OAuth (no admin login hints are exposed).
+3. AuthPage persists argus_preferred_workspace_type in sessionStorage and calls
+   signIn(), register(), or signInWithGoogle() in frontend/src/contexts/AuthContext.tsx.
+4. TenantContext (frontend/src/contexts/TenantContext.tsx) loads active
+   memberships via collectionGroup(db, 'members') and routes:
+   - Individual   -> personal_{uid} owner workspace.
+   - Organization -> existing organization workspace (or provisions a new
+                     organization workspace with role 'owner' if none exists).
+Supporting Files:
+- frontend/src/pages/AuthPage.tsx
+- frontend/src/contexts/AuthContext.tsx
+- frontend/src/contexts/TenantContext.tsx
+- frontend/src/lib/firebase.ts
+- frontend/src/types/tenant.ts
+
+WORKFLOW 2: ORGANIZATION ROLES & PER-SYSTEM STAFF ACCESS CONTROL
+----------------------------------------------------------------
+1. Organization owner/admin opens /app/team (frontend/src/pages/TeamPage.tsx).
+2. Admin invites a member by name and email, assigns a role (admin, manager,
+   operator, staff, viewer), and selects Assigned Systems (all systems or
+   specific registered applicationIds).
+3. Invitation is stored in organizations/{orgId}/invitations/{invId} and audited
+   in audit_logs (member.invited).
+4. When the staff member accepts the invitation (acceptInvitation in
+   TenantContext.tsx), assignedApplicationIds is written to
+   organizations/{orgId}/members/{uid}.
+5. Admin can update roles (member.role_changed) or toggle assigned systems
+   (member.systems_updated) inline in TeamPage.tsx.
+6. filterByAssignedSystems() in frontend/src/lib/permissions.ts scopes
+   applications and incidents in OverviewPage.tsx, MonitoringPage.tsx, and
+   IncidentsPage.tsx so non-admin staff see and manage only assigned systems.
+Supporting Files:
+- frontend/src/pages/TeamPage.tsx
+- frontend/src/lib/permissions.ts
+- frontend/src/contexts/TenantContext.tsx
+- frontend/src/pages/OverviewPage.tsx
+- frontend/src/pages/MonitoringPage.tsx
+- frontend/src/pages/IncidentsPage.tsx
+
+WORKFLOW 3: SOURCE CONNECTION, DYNAMIC SIMULATION & SCENARIO LAB
+----------------------------------------------------------------
+1. Operators register simulator or endpoint sources in /app/applications
+   (frontend/src/pages/ApplicationsPage.tsx) and/or launch the 4 built-in
+   simulator consoles:
+   - /sim/kernelwatch    -> frontend/src/pages/simulators/KernelWatchSimPage.tsx
+   - /sim/windows-health -> frontend/src/pages/simulators/WindowsHealthSimPage.tsx
+   - /sim/infrapulse     -> frontend/src/pages/simulators/InfraPulseSimPage.tsx
+   - /sim/agent          -> frontend/src/pages/simulators/AgentServiceSimPage.tsx
+2. Dynamic simulator ticks (computeDynamicSimulatorState in
+   frontend/src/services/simulators/simRuntime.ts) keep healthy telemetry
+   strictly within nominal bounds (CPU 20-44%, Mem 35-58%, Latency 14-38ms).
+3. Failures occur only via explicit manual injection. In KernelWatchSimPage.tsx,
+   frontend/src/components/ScenarioLabPanel.tsx enforces:
+   Preset Scenario Preview -> Explicit "Inject simulated failure" confirmation ->
+   Active lifecycle state -> Separate "Reset to healthy" action + event log.
+Supporting Files:
+- frontend/src/pages/ApplicationsPage.tsx
+- frontend/src/components/SimulatorShell.tsx
+- frontend/src/components/SimulatorTopBar.tsx
+- frontend/src/components/ScenarioLabPanel.tsx
+- frontend/src/services/simulators/simRuntime.ts
+- frontend/src/pages/simulators/*.tsx
+
+WORKFLOW 4: LIVE MONITORING & INCIDENT CORRELATION
+--------------------------------------------------
+1. WorkspaceLayout.tsx and MonitoringPage.tsx subscribe to connected Firestore
+   simulatorSync streams (subscribeSimulatorFirestore in firestoreBridge.ts) and
+   HTTPS endpoints (browserMonitoringScheduler in scheduler.ts).
+2. MonitoringPage.tsx displays live sync status ("Live sync: N active" or
+   "Polling: running"), Source Status Table, Selected Source Detail, and
+   "Recent source incidents" (filtering out routine healthy heartbeats so only
+   degraded/unhealthy states or active fault scenarios are logged).
+3. recordOrUpdateSimulatorIncident() in incidentRecorder.ts computes a stable
+   fingerprint via buildIncidentFingerprint(orgId, applicationId, anomalyType),
+   queries up to 50 matching incident docs, and updates lastSeenAt/evidence on
+   the existing active incident instead of creating duplicate incidents on poll.
+Supporting Files:
+- frontend/src/components/WorkspaceLayout.tsx
+- frontend/src/pages/MonitoringPage.tsx
+- frontend/src/services/simulators/firestoreBridge.ts
+- frontend/src/services/monitoring/scheduler.ts
+- frontend/src/services/monitoring/tabCoordinator.ts
+- frontend/src/services/intelligence/incidentRecorder.ts
+- frontend/src/services/intelligence/priorityEngine.ts
+
+WORKFLOW 5: DEVICE-SCOPED INCIDENT TRIAGE & 7-STAGE INTEGRATED RECOVERY
+-----------------------------------------------------------------------
+1. Operator opens /app/incidents (frontend/src/pages/IncidentsPage.tsx);
+   legacy /app/command-center and /app/recovery routes also render IncidentsPage
+   defaulting to the Recovery tab.
+2. Incidents are grouped by real device identity (applicationId/agentId + target)
+   and sorted inside each device group with open P1 Critical incidents pinned
+   first, followed by P2-P5, then resolved history.
+3. Each incident row provides incident-local "View details" and "Open recovery"
+   actions; selectedId and tab persist in URL search params.
+4. Selecting "Open recovery" opens IntegratedRecoveryWorkflow.tsx inside the
+   selected incident's Recovery tab with a persistent context strip and executes
+   all 7 safeguarded stages:
+   - Stage 1: Validate target (incident ID, registered app match, open state)
+   - Stage 2: Discover capabilities (discoverRecoveryCapabilities / simulator caps)
+   - Stage 3: Select allowlisted action & target component
+   - Stage 4: Generate non-mutating preview (requestRecoveryPreview; invalidated
+              automatically if action or target changes)
+   - Stage 5: Explicit human approval (gated by canApproveRecovery, audited to
+              audit_logs as recovery.approved)
+   - Stage 6: Idempotent execution (UUID idempotencyKey, duplicate-submit guard,
+              dispatchFirestoreRecoveryCommand or executeApprovedRecovery,
+              recorded to recoveryExecutions)
+   - Stage 7: Independent verification (verifyRecoveryIndependently or
+              verifyFirestoreRecoverySnapshot, recorded to verificationResults;
+              incident resolves via resolveIncidentAndRestoreSimulator only on
+              verified success)
+Supporting Files:
+- frontend/src/pages/IncidentsPage.tsx
+- frontend/src/components/recovery/IntegratedRecoveryWorkflow.tsx
+- frontend/src/services/recovery/recoveryClient.ts
+- frontend/src/services/intelligence/priorityEngine.ts
+- frontend/src/services/intelligence/incidentRecorder.ts
+
+WORKFLOW 6: ADAPTATIONLABS AI UTILISATION, ATTRIBUTION & DANGER ZONE RESET
+--------------------------------------------------------------------------
+1. workerAiClient.ts optimizes AI calls with:
+   - buildEvidenceFingerprint() (threshold-bucketed CPU/Memory/Latency)
+   - In-flight request deduplication (inFlightAiRequests)
+   - 60-second cooldown result caching (aiResultCache, logged as 'suppressed')
+   - buildCompactTelemetryContext() (bounded evidence, no secrets)
+   - 12-second AbortController timeout with deterministic fallback preservation
+2. AiAttributionTag.tsx renders accurate provenance badges (AI Analyzed,
+   AI Prioritized, AI Recommendation, Deterministic, AI Unavailable) with
+   tooltips; deterministic detection and recovery policy never depend on AI.
+3. ProfilePage.tsx (/app/settings) renders in Executive Light with:
+   - User Identity & Password Linking
+   - 4 Simulator Console Launch Cards
+   - AdaptationLabs AI Proxy Binding, 5-metric Usage Diagnostics
+     (getAiUsageSummary), and paginated AI Usage Log with Details expansion
+   - Workspace Memberships & Invitations
+   - Role-gated Danger Zone ("Review reset" -> typed workspace name confirm ->
+     clearAllWorkspaceLogsAndReset) clearing central telemetry, incidents,
+     recoveryExecutions, simulatorCommands, verificationResults, ai_analyses,
+     and local AI logs while preserving immutable audit_logs and simulator state.
+Supporting Files:
+- frontend/src/services/ai/workerAiClient.ts
+- frontend/src/services/aiClient.ts
+- frontend/src/components/ui/AiAttributionTag.tsx
+- frontend/src/pages/ProfilePage.tsx
+- render-ai-proxy/server.js
+- cloudflare-ai-worker/src/index.js
+
+WORKFLOW 7: ON-SYSTEM HOST AGENT & PYTHON AI RUNTIME
+----------------------------------------------------
+- Windows Service Install : .\installers\windows\install-argus.ps1 -EnrollmentCode "<CODE>"
+- Linux Systemd Install   : sudo bash ./installers/linux/install-argus.sh --enrollment-code "<CODE>" --org-id "<ORG_ID>" --project-id "<PROJECT_ID>"
+- Host Agent CLI          : host_agent/argus_agent/cli.py (python -m argus_agent.cli)
+- Python AI Runtime       : argus_runtime/argus_runtime/service_runner.py (orchestrator.py + Prediction/Detection/Recovery/Verification workers)
+Supporting Files:
+- host_agent/argus_agent/collectors/*, security/credentials.py, storage/offline_queue.py, recovery/executor.py
+- argus_runtime/argus_runtime/agents/*, ai/*, policy/*, finops/*, api_gateway.py
+- connection-center/src/*, src-tauri/src/*
+
+================================================================================
+4. VERIFIED TEST & BUILD RESULTS
+================================================================================
+- Frontend Vitest (cd frontend && npm test)     : 11 test files passed, 41 tests passed.
+- Frontend Build  (cd frontend && npm run build): tsc -b && vite build succeeded.
+- Python Pytest   (python -m pytest -q)         : 102 tests passed.

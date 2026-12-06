@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+:root {
+  --argus-bg: #F5F7FA;
+  --argus-surface: #FFFFFF;
+  --argus-text-primary: #182230;
+  --argus-text-secondary: #667085;
+  --argus-border: #E4E7EC;
+  --argus-navy: #344B67;
+  --argus-blue: #54799F;
+  --argus-success: #27845A;
+  --argus-warning: #B7791F;
+  --argus-critical: #C44747;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--argus-bg);
+    color: var(--argus-text-primary);
+    font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Manrope", "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,22 @@
+[Unit]
+Description=Argus Sentinel Local Runtime (Orchestrator, AI Gateway, ML)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=argus-runtime
+Group=argus-runtime
+WorkingDirectory=/opt/argus-sentinel/runtime
+EnvironmentFile=-/etc/argus-sentinel/runtime.env
+ExecStart=/opt/argus-sentinel/runtime/.venv/bin/python -m argus_runtime.service_runner --service-run --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/argus-sentinel/runtime /var/log/argus-sentinel/runtime
+
+[Install]
+WantedBy=multi-user.target

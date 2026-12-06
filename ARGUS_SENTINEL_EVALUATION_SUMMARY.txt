@@ -1,0 +1,166 @@
+ARGUS SENTINEL — VERIFIED REPOSITORY & ARCHITECTURE SUMMARY
+================================================================
+Repository: https://github.com/viswaas08/Argus-Sentinal
+Live Deployment URL: https://argus-sentinal.web.app
+Version: 1.0.10 (from VERSION)
+
+1. PROJECT OVERVIEW
+-------------------
+Argus Sentinel is a multi-tenant infrastructure monitoring, incident correlation,
+AI-assisted prioritization, and human-approved recovery platform. It enforces
+strict separation between deterministic monitoring/recovery safeguards and
+advisory AdaptationLabs AI reasoning, with zero private AI keys exposed to the
+browser bundle or Firestore.
+
+2. EXACT REPOSITORY STRUCTURE
+-----------------------------
+- frontend/
+  React 19 + Vite 6 + TypeScript + Tailwind CSS v4 web application deployed to
+  Firebase Hosting.
+  Key routes in frontend/src/App.tsx:
+    - /                          -> LandingPage
+    - /login, /register          -> AuthPage (Individual or Organization selector)
+    - /app                       -> OverviewPage (Infrastructure Overview)
+    - /app/applications          -> ApplicationsPage (Register & manage sources)
+    - /app/monitoring            -> MonitoringPage (Live Monitoring & source table)
+    - /app/incidents             -> IncidentsPage (Unified Incidents & Recovery)
+    - /app/command-center        -> IncidentsPage (compatibility route -> Recovery tab)
+    - /app/recovery              -> IncidentsPage (compatibility route -> Recovery tab)
+    - /app/team                  -> TeamPage (Members, Roles & Assigned Systems)
+    - /app/settings, /app/profile-> ProfilePage (Settings, AI Proxy & Danger Zone)
+    - /sim/kernelwatch           -> KernelWatchSimPage (Linux simulator)
+    - /sim/windows-health        -> WindowsHealthSimPage (Windows simulator)
+    - /sim/infrapulse            -> InfraPulseSimPage (Fleet simulator)
+    - /sim/agent                 -> AgentServiceSimPage (Host agent simulator)
+    - /developer-admin           -> DeveloperAdminPage (Platform Admin Console)
+
+- firebase/
+  - firebase/firestore.rules: Multi-tenant Firestore security rules with
+    isMember(orgId), isOrgAdminOrOwner(orgId), canApproveRecovery(orgId),
+    isBoundAgent(orgId, agentId), and immutable append-only audit_logs
+    (allow update, delete: if false;).
+  - firebase/firestore.indexes.json & firebase/firebase.json.
+
+- cloudflare-ai-worker/ & render-ai-proxy/
+  Server-side AdaptationLabs AI proxy workers (cloudflare-ai-worker/src/index.js
+  and render-ai-proxy/server.js) holding API secrets in server environment
+  variables and exposing /health and /api/ai/analyze.
+
+- host_agent/
+  Python package host_agent/argus_agent/ (pyproject.toml, cli.py) providing:
+    - authentication/, security/ (Windows DPAPI / Linux restricted credential storage)
+    - collectors/ (CPU, memory, disk, network, process/service telemetry)
+    - communication/, connectors/ (Firebase/HTTPS ingestion & heartbeats)
+    - storage/ (SQLite offline telemetry buffering)
+    - recovery/ (allowlisted recovery execution)
+    - windows/, linux/ (OS-specific service adapters)
+
+- argus_runtime/
+  Python AsyncIO orchestrator (argus_runtime/argus_runtime/):
+    - service_runner.py, orchestrator.py, api_gateway.py, contracts.py
+    - agents/ (logical workers: Prediction, Detection, Recovery, Verification)
+    - ai/, gemini/ (AI analysis & root-cause reasoning modules)
+    - policy/ (deterministic recovery policy & allowlist validation)
+    - finops/ (usage & cost tracking)
+    - auth/, connectors/, ingestion/, storage/
+
+- connection-center/ & src-tauri/
+  Desktop Connection Center (React + TypeScript + Tauri Rust shell in
+  src-tauri/src/main.rs, lib.rs, logging.rs) for enrolling hosts and managing
+  local agent/runtime services.
+
+- installers/
+  - Windows: installers/windows/install-argus.ps1, install-runtime.ps1,
+    uninstall-argus.ps1, uninstall-runtime.ps1, ArgusAgentSetup.iss,
+    argus_agent.spec
+  - Linux: installers/linux/install-argus.sh, install-runtime.sh,
+    uninstall-argus.sh, uninstall-runtime.sh, argus-agent.service,
+    argus-runtime.service, argus-sentinel-server.sh, argus_agent_linux.spec
+
+- tests/
+  Python unit, integration, and security test suites covering enrollment,
+  Windows/Linux agents, IPC security, recovery policy, AI workers/orchestrator,
+  API gateway, FinOps, and end-to-end Firestore pipeline.
+
+3. END-TO-END WORKFLOW LOGIC IN CODE
+------------------------------------
+A. Authentication & Multi-Tenant Workspace Routing
+   - frontend/src/pages/AuthPage.tsx lets users pick Individual or Organization
+     on both Sign In and Register, persisting argus_preferred_workspace_type in
+     sessionStorage without exposing admin login hints.
+   - frontend/src/contexts/AuthContext.tsx configures Firebase Auth with
+     browserPopupRedirectResolver and prompt: 'select_account' for Google OAuth.
+   - frontend/src/contexts/TenantContext.tsx routes Individual logins to the
+     user's personal_{uid} owner workspace and Organization logins to their
+     organization workspace (auto-provisioning one if none exists yet).
+
+B. Organization Role & Per-System Staff Assignment
+   - frontend/src/pages/TeamPage.tsx enables Organization owners/admins to
+     invite members with a role (admin, manager, operator, staff, viewer) and
+     explicitly assign which systems (assignedApplicationIds) staff can view
+     and manage.
+   - frontend/src/lib/permissions.ts (getPermissionsForRole &
+     filterByAssignedSystems) enforces role permissions and filters
+     applications/incidents in OverviewPage.tsx, MonitoringPage.tsx, and
+     IncidentsPage.tsx for staff with assigned systems.
+
+C. Telemetry Ingestion, Dynamic Simulation & Incident Correlation
+   - frontend/src/services/simulators/simRuntime.ts (computeDynamicSimulatorState)
+     keeps dynamic simulator ticks within healthy nominal bounds (CPU 20-44%,
+     Memory 35-58%, Latency 14-38ms) unless a manual fault scenario is injected.
+   - frontend/src/components/ScenarioLabPanel.tsx provides Preview -> Inject ->
+     Reset lifecycle for preset deterministic scenarios.
+   - frontend/src/services/intelligence/incidentRecorder.ts
+     (recordOrUpdateSimulatorIncident) correlates telemetry into incidents
+     using buildIncidentFingerprint(orgId, applicationId, anomalyType),
+     querying up to 50 matching documents to update existing active incidents
+     rather than duplicating them across polls.
+
+D. Unified Device-Wise Triage & Integrated 7-Stage Recovery
+   - frontend/src/pages/IncidentsPage.tsx groups incidents by real device/source
+     identity (applicationId/agentId + target), pins open P1 incidents to the
+     top within each device group, exposes incident-local View details and
+     Open recovery buttons, and preserves selectedId/tab in URL search params.
+   - frontend/src/components/recovery/IntegratedRecoveryWorkflow.tsx executes
+     the 7-stage recovery flow inside the selected incident's Recovery tab:
+     1. Validate target (incident ID, registered app match, non-resolved state)
+     2. Discover capabilities (discoverRecoveryCapabilities or simulator caps)
+     3. Select allowlisted action & target scope
+     4. Generate non-mutating preview (auto-invalidated on action/target edit)
+     5. Explicit human approval (gated by canApproveRecovery, audited)
+     6. Idempotent execution (UUID idempotencyKey, duplicate-submit guard)
+     7. Independent verification (verifyRecoveryIndependently /
+        verifyFirestoreRecoverySnapshot; incident resolves only on pass)
+
+E. AI Utilisation Optimisation & Attribution
+   - frontend/src/services/ai/workerAiClient.ts implements threshold-bucketed
+     buildEvidenceFingerprint, in-flight request deduplication, 60s cooldown
+     caching, buildCompactTelemetryContext, and 12s AbortController timeouts.
+   - frontend/src/components/ui/AiAttributionTag.tsx renders accurate provenance
+     badges (AI Analyzed, AI Prioritized, AI Recommendation, Deterministic,
+     AI Unavailable) based on persisted fields.
+   - frontend/src/pages/ProfilePage.tsx displays live AI usage diagnostics
+     (getAiUsageSummary), light paginated AI usage logs, and a role-gated
+     Danger Zone reset (clearAllWorkspaceLogsAndReset) requiring explicit
+     workspace-name confirmation.
+
+4. ON-SYSTEM AI AGENT INSTALLATION & EXECUTION
+----------------------------------------------
+- Windows Service Installer:
+  .\installers\windows\install-argus.ps1 -EnrollmentCode "<CODE>"
+  Installs argus-agent.exe to "$env:ProgramFiles\ArgusSentinel", stores logs in
+  "$env:ProgramData\ArgusSentinel\logs", and registers ArgusHostAgent.
+- Linux Systemd Installer:
+  sudo bash ./installers/linux/install-argus.sh --enrollment-code "<CODE>" \
+    --org-id "<ORG_ID>" --project-id "<PROJECT_ID>"
+  Installs into /opt/argus-agent, config in /etc/argus-agent, state in
+  /var/lib/argus-agent, and enables installers/linux/argus-agent.service.
+- Python Package Entrypoints:
+  - Agent CLI: host_agent/argus_agent/cli.py (python -m argus_agent.cli)
+  - AI Runtime: argus_runtime/argus_runtime/service_runner.py
+
+5. VERIFIED TEST & BUILD STATUS
+-------------------------------
+- Frontend Vitest (cd frontend && npm test): 11 test files passed, 41 tests passed.
+- Frontend TypeScript + Vite Build (cd frontend && npm run build): succeeded.
+- Python Pytest (python -m pytest -q): 102 tests passed.

@@ -1,0 +1,154 @@
+ARGUS SENTINEL — COMPLETE ARCHITECTURE, WORKFLOW & UX SPECIFICATION
+====================================================================
+
+1. SYSTEM OVERVIEW & PURPOSE
+----------------------------
+Argus Sentinel is a multi-tenant enterprise infrastructure intelligence and human-gated recovery platform. It unifies:
+- Real-time browser-session monitoring and Firestore-backed simulated application telemetry.
+- Generative AI-assisted incident prioritization (P1-P5) and root-cause analysis via AdaptationLabs (gemma-4-26b-a4b-it) routed through a zero-secret serverless proxy.
+- Human-approved, allowlisted, idempotent recovery execution with independent verification and full audit logging.
+
+
+2. COMPLETE APPLICATION ARCHITECTURE
+------------------------------------
+2.1 Frontend Client (Firebase Hosting: https://argus-sentinal.web.app)
+- Framework: React + TypeScript + Vite + Tailwind CSS v4.
+- Entry & Routing (frontend/src/App.tsx):
+  * Public routes:
+    - /            -> LandingPage (Executive Light editorial overview)
+    - /login       -> AuthPage (mode="login", supports Firebase Auth & local admin/admin)
+    - /register    -> AuthPage (mode="register", Workspace Type: Individual or Organization)
+  * Authenticated Workspace Shell (/app via ProtectedRoute + WorkspaceLayout):
+    - /app                  -> OverviewPage (Infrastructure Overview)
+    - /app/applications     -> ApplicationsPage (Dual Add Connection + GitHub Standalone Agent link)
+    - /app/monitoring       -> MonitoringPage (Live Monitoring + Continuous Simulator Log)
+    - /app/incidents        -> IncidentsPage (Incidents & Verification + Detail Drawer)
+    - /app/command-center   -> CommandCenterPage (4-Step Recovery Center)
+    - /app/team             -> TeamPage (Individual Monitor Members & Organization Role Management)
+    - /app/settings         -> ProfilePage (Identity, Permanent AI Worker Binding, AI Usage Log)
+    - /app/profile          -> ProfilePage
+  * Simulated Application Consoles:
+    - /sim/kernelwatch      -> KernelWatchSimPage (Linux Host Simulator)
+    - /sim/windows-health   -> WindowsHealthSimPage (Windows Health Simulator)
+    - /sim/infrapulse       -> InfraPulseSimPage (InfraPulse Fleet Simulator)
+    - /sim/agent            -> AgentServiceSimPage (Fictional Agent Service Simulator)
+  * Platform Administration:
+    - /developer-admin      -> DeveloperAdminPage (Users, Orgs, Health, Settings, AI Usage Logs)
+
+2.2 Authentication & Multi-Tenant Context
+- AuthContext (frontend/src/contexts/AuthContext.tsx):
+  * Firebase Authentication (Email/Password, Google OAuth, password linking for OAuth users).
+  * Loads user profile from Cloud Firestore users/{uid}, including aiWorkerUrl for permanent per-profile AI Worker binding across sessions/browsers.
+  * Local Admin Panel access via username "admin" and password "admin" on /login (sets sessionStorage argus_local_admin_session).
+- TenantContext (frontend/src/contexts/TenantContext.tsx):
+  * Manages Individual and Organization workspaces, active workspace switching, role permissions (owner, admin, manager, operator, staff, viewer), and pending invitations.
+
+2.3 Cloud Firestore Data Model & Security Rules (firebase/firestore.rules)
+- Client initialization (frontend/src/lib/firebase.ts):
+  * Uses initializeFirestore(app, { experimentalAutoDetectLongPolling: true }) to prevent WebChannel client blocking.
+- Top-level collections:
+  * users/{uid}: User profile, plan, status, permanent aiWorkerUrl.
+  * platform_admins/{uid}, platform_settings/{id}, platform_releases/{id}.
+  * organizations/{orgId}:
+    - members/{uid}: Active workspace members and assigned roles.
+    - invitations/{invId}: Pending/accepted/declined/cancelled member invitations.
+    - applications/{appId}: Connected applications (API Key or Agent Service), capabilities, and status.
+    - agentRegistrations/{code}: Single-use device registration keys (ARGUS-REG-XXXX-YYYY, 1 per device).
+    - simulatorSync/{appId}: Latest real-time simulated host/service telemetry snapshot.
+    - telemetry/{telemetryId}: Continuous, timestamped telemetry and state-transition log stream.
+    - incidents/{incidentId}: Timestamped open, investigating, assigned_to_engineer, and resolved incidents with Adaptation AI priority scores and factors.
+    - simulatorCommands/{commandId}: Pending/completed allowlisted recovery commands.
+    - recoveryExecutions/{executionId}: Audited recovery execution records.
+    - verificationResults/{verificationId}: Independent post-recovery verification outcomes.
+    - aiLearning/{appId}: Learned recovery rules from prior successful remediations.
+    - audit_logs/{logId}: Immutable workspace audit trail.
+
+2.4 Serverless Generative AI Proxy Architecture
+- Browser-to-Proxy Client (frontend/src/services/ai/workerAiClient.ts):
+  * Calls /health and /api/ai/analyze on the user's bound HTTPS proxy URL.
+  * Records every AI call (health_check, analyze_incident, generate_error_template, prioritize_incident) in localStorage (argus_adaption_usage_logs).
+- Cloudflare Worker (cloudflare-ai-worker/src/index.js) & Render Fallback (render-ai-proxy/server.js):
+  * Stores ADAPTION_API_KEY strictly as a server-side secret (never exposed in frontend code).
+  * Enforces CORS for https://argus-sentinal.web.app.
+  * Calls AdaptationLabs (https://api.prod.adaptionlabs.ai/api/v1/chat/completions) with model gemma-4-26b-a4b-it.
+  * Enforces allowlisted recovery actions (restart-simulated-service, reconnect-simulated-database) and returns structured JSON: probableRootCause, predictedRisk, priorityBand (P1-P5), priorityScore (1.0-5.0), severity (1-5), businessImpact (1-5), urgency (1-5), priorityReason, recommendedActionId, reason, and confidence.
+
+
+3. COMPLETE END-TO-END WORKFLOW (STEP-BY-STEP)
+----------------------------------------------
+Step 1: Registration & Workspace Creation
+1. User visits /register (or /login) on https://argus-sentinal.web.app.
+2. During registration, the user selects Workspace Type:
+   - Individual: Personal workspace bound to their UID.
+   - Organization: Team workspace with an Organization Name.
+3. Alternatively, an administrator logs in via /login using admin / admin to access /developer-admin.
+
+Step 2: Member & Role Access Control (/app/team)
+1. In an Individual workspace, the owner can use "Add Member to Monitor (Individual)" to grant read-only Viewer access to another user by name and email.
+2. In an Organization workspace, owners/admins can use "Add Member & Assign Role (Organization)" to invite members as Admin, Manager, Operator, Staff, or Viewer, and update roles inline in the members table.
+
+Step 3: Permanent AI Worker Binding (/app/settings or /app/profile)
+1. User enters their deployed Cloudflare Worker (or Render proxy) HTTPS URL.
+2. Clicking "Save & Bind Worker" verifies /health, stores the URL in localStorage, and persists aiWorkerUrl to users/{uid} in Cloud Firestore.
+3. The binding remains permanent across sessions and browsers until the user manually clicks "Unbind".
+
+Step 4: Connecting Applications (/app/applications)
+1. Users can download the standalone host agent directly from GitHub via the "Argus Agent Standalone (GitHub)" button (https://github.com/viswaas08/Argus-Sentinal/releases/latest).
+2. Clicking "Add Connection" offers two workflows:
+   - Option A — Using API Key:
+     a. Enter the simulator Website URL and Designated API Key (e.g., argus-sim-kernelwatch-linux).
+     b. Sentinel automatically detects the matching application (kernelwatch-linux, windows-health-simulator, or infrapulse-simulator), hashes the key, and activates monitoring.
+   - Option B — Using Agent Service:
+     a. Open the fictional Agent Service Simulator (/sim/agent) and click "Register Device".
+     b. The simulator issues a single random registration key (ARGUS-REG-XXXX-YYYY), strictly limited to 1 code per device, persisted to Firestore agentRegistrations (with localStorage pairing fallback if client extensions block Firestore).
+     c. Paste the registration key into Sentinel's "Using Agent Service" form and click "Register & Start Monitoring". Sentinel claims the key, registers agent-service-simulator, and begins live monitoring.
+
+Step 5: Continuous Dynamic Telemetry & Log Streaming
+1. All 4 simulators (KernelWatch Linux, Windows Health, InfraPulse Fleet, Agent Service) dynamically vary CPU, memory, disk, and latency and periodically cycle realistic states (healthy, degraded, unhealthy) via computeDynamicSimulatorState (simRuntime.ts) and WorkspaceLayout's background pulse.
+2. Every telemetry update is logged continuously into organizations/{orgId}/telemetry (throttled every 5s per app) and displayed in MonitoringPage's "Continuous Simulator Activity Log" and selected-source event list.
+
+Step 6: Anomaly Detection & Adaptation AI Prioritization
+1. Incoming telemetry is evaluated in analyzeSimulatorTelemetry (firestoreBridge.ts) using static thresholds, robust Z-scores, EWMA, and dependency health correlation.
+2. When an issue is detected, recordOrUpdateSimulatorIncident (incidentRecorder.ts) calls prioritizeIncidentWithAdaptationAi (workerAiClient.ts) if a Worker URL is bound (or uses deterministic fallback otherwise).
+3. A timestamped incident document (sim-{appId}-{timestamp}) is created in organizations/{orgId}/incidents with priorityBand (P1-P5), priorityScore (1.00-5.00), priorityFactors (severity, businessImpact, urgency), priorityReason, and recommendedActionId.
+
+Step 7: Incident Triage, Engineer Escalation, or Resolution (/app/incidents)
+1. Operators inspect open severity counts (P1 Critical, P2 High, P3-P5 Other) separately from Resolved History.
+2. Clicking "View details" opens the Incident Detail Drawer showing:
+   - Full description, source/target, detection timestamp, and telemetry evidence.
+   - AI-assisted prioritization breakdown and consolidated "Re-prioritize with AI" / "Run Root-Cause Analysis" controls.
+   - Collapsible "Technical Metadata" (incident ID, application ID, model ID).
+   - Suggested Recovery Command box with three actions:
+     a. "Send Recovery Command & Resolve": Dispatches the allowlisted command, restores simulatorSync to healthy, and resolves the incident.
+     b. "To Be Solved by Engineer": Sets lifecycle status to assigned_to_engineer and prevents auto-overwriting while an engineer investigates manually.
+     c. "Resolve Directly" / "Mark Investigating": Updates lifecycle status and writes an audit log entry.
+
+Step 8: Guided 4-Step Recovery Center (/app/command-center)
+1. Step 1 — Select Incident & Validate Target: Selecting an incident binds the target application and validates that selectedAppId matches incident.applicationId. Any mismatch blocks Step 2 and Step 3.
+2. Step 2 — Capability & Non-Mutating Preview: Select an allowlisted action and scope, then generate a non-mutating preview before approval is unlocked.
+3. Step 3 — Human Approval & Execution: Authorized roles (owner, admin, manager) click "Approve & Execute Recovery Action", dispatching the command with an idempotency key and resolving matching open incidents.
+4. Step 4 — Verification & Separated History: Independent verification checks health/telemetry post-action; pending commands appear in "Active Command Queue" while completed/failed executions appear in "Completed & Verified Execution History".
+
+
+4. COMPLETE UX & DESIGN SYSTEM SPECIFICATION
+--------------------------------------------
+4.1 Visual Direction: Executive Light + Editorial Asymmetric Layout
+- Canvas & Surfaces: #F5F7FA page background, #FFFFFF cards and panels, #E4E7EC thin neutral borders.
+- Typography:
+  * Manrope: Brand identity, page titles, section headings, major KPI values.
+  * DM Sans: Navigation, body copy, labels, forms, descriptions.
+  * IBM Plex Mono: Telemetry values, timestamps, IDs, API latency, technical metadata (with tabular-nums).
+- Colour Tokens:
+  * Primary Navy: #344B67 | Muted Blue: #54799F
+  * Text Primary: #182230 | Text Secondary: #667085
+  * Statuses (always paired with text/icons): Healthy #27845A | Warning #B7791F | Critical #C44747
+- Prohibited Patterns: Zero neon/fluorescent accents, zero glowing shadows, zero cyberpunk/gaming motifs, zero excessive gradients or glassmorphism.
+
+4.2 Global Application Shell
+- Compact 240px desktop sidebar with grouped navigation (Workspace, Operations, Administration) and mobile slide-out drawer.
+- Consistent topbar with section breadcrumb, browser-session status indicator, and account shortcut (no duplicate workspace branding; simulator links moved out of sidebar footer into Applications & Profile).
+- Reusable PageHeader, SectionCard, MetricTile, StatusIndicator, and EmptyState primitives (frontend/src/components/ui/ExecutiveUI.tsx).
+
+4.3 Data-Driven Visibility & Layout Rules
+- Unimplemented or revoked/uninitialized physical host-agent cards are hidden rather than rendering dead "Waiting for telemetry" placeholders.
+- Asymmetric 12-column responsive grids (7:5, 8:4, 5:7, 6:6) reflow cleanly across desktop, tablet, and mobile viewports without horizontal overflow or blank holes.
