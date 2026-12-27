@@ -6,21 +6,20 @@ import { AuthPage } from './pages/AuthPage';
 import { WorkspaceLayout } from './components/WorkspaceLayout';
 import { DeveloperAdminPage } from './pages/DeveloperAdminPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { FleetPage } from './pages/fleet/FleetPage';
+import { MachineDetailPage } from './pages/fleet/MachineDetailPage';
 import { ApplicationsPage } from './pages/ApplicationsPage';
 import { MonitoringPage } from './pages/MonitoringPage';
 import { IncidentsPage } from './pages/IncidentsPage';
+import { DiagnosticsPage } from './pages/DiagnosticsPage';
 import { TeamPage } from './pages/TeamPage';
 import { ProfilePage } from './pages/ProfilePage';
-import { KernelWatchSimPage } from './pages/simulators/KernelWatchSimPage';
-import { WindowsHealthSimPage } from './pages/simulators/WindowsHealthSimPage';
-import { InfraPulseSimPage } from './pages/simulators/InfraPulseSimPage';
-import { AgentServiceSimPage } from './pages/simulators/AgentServiceSimPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F5F7FA] text-sm text-[#667085]">
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F7FA] text-sm text-[#717171]">
         Loading workspace...
       </div>
     );
@@ -47,47 +46,18 @@ export function App() {
               }
             >
               <Route index element={<OverviewPage />} />
+              <Route path="fleet" element={<FleetPage />} />
+              <Route path="fleet/:machineId" element={<MachineDetailPage />} />
               <Route path="applications" element={<ApplicationsPage />} />
               <Route path="monitoring" element={<MonitoringPage />} />
               <Route path="command-center" element={<IncidentsPage />} />
               <Route path="recovery" element={<IncidentsPage />} />
               <Route path="incidents" element={<IncidentsPage />} />
+              <Route path="diagnostics" element={<DiagnosticsPage />} />
               <Route path="team" element={<TeamPage />} />
               <Route path="settings" element={<ProfilePage />} />
               <Route path="profile" element={<ProfilePage />} />
             </Route>
-            <Route
-              path="/sim/kernelwatch"
-              element={
-                <ProtectedRoute>
-                  <KernelWatchSimPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/sim/windows-health"
-              element={
-                <ProtectedRoute>
-                  <WindowsHealthSimPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/sim/infrapulse"
-              element={
-                <ProtectedRoute>
-                  <InfraPulseSimPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/sim/agent"
-              element={
-                <ProtectedRoute>
-                  <AgentServiceSimPage />
-                </ProtectedRoute>
-              }
-            />
             <Route path="/developer-admin" element={<DeveloperAdminPage />} />
           </Routes>
         </TenantProvider>

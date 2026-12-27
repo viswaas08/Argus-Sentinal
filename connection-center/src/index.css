@@ -1,1 +1,19 @@
 @import "tailwindcss";
+
+:root {
+  --nextcent-bg: #F5F7FA;
+  --nextcent-surface: #FFFFFF;
+  --nextcent-ink: #4D4D4D;
+  --nextcent-muted: #717171;
+  --nextcent-dark: #263238;
+  --nextcent-green: #4CAF4F;
+  --nextcent-green-hover: #43A047;
+  --nextcent-tint: #E8F5E9;
+  --nextcent-border: #E5E7EB;
+}
+
+body {
+  background-color: var(--nextcent-bg);
+  color: var(--nextcent-ink);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}

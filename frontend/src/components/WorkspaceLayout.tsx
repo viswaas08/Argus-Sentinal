@@ -1,12 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { collection, doc, limit, onSnapshot, query, serverTimestamp, setDoc } from 'firebase/firestore';
+import React, { useState } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Activity,
   AlertTriangle,
   Globe,
-  Terminal,
+  Server,
+  FileSearch,
   Settings,
   LogOut,
   Plus,
@@ -18,16 +18,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTenant } from '../contexts/TenantContext';
-import { db, isFirebaseConfigured } from '../lib/firebase';
-import {
-  defaultDesignatedApiKey,
-  hashSimulatorApiKey,
-  subscribeSimulatorFirestore,
-  type ExternalFirebaseConfig,
-  type SimulatorTelemetryDoc,
-} from '../services/simulators/firestoreBridge';
-import { computeDynamicSimulatorState } from '../services/simulators/simRuntime';
-import { recordOrUpdateSimulatorIncident } from '../services/intelligence/incidentRecorder';
 import { ArgusLogo } from './ui/ArgusLogo';
 import type { WorkspaceType } from '../types/tenant';
 
@@ -36,6 +26,7 @@ const navGroups = [
     label: 'Workspace',
     items: [
       { to: '/app', label: 'Overview', icon: LayoutDashboard },
+      { to: '/app/fleet', label: 'Infrastructure Fleet', icon: Server },
       { to: '/app/applications', label: 'Applications', icon: Globe },
       { to: '/app/monitoring', label: 'Live Monitoring', icon: Activity },
     ],
@@ -44,6 +35,7 @@ const navGroups = [
     label: 'Operations',
     items: [
       { to: '/app/incidents', label: 'Incidents & Recovery', icon: AlertTriangle },
+      { to: '/app/diagnostics', label: 'Logs & Diagnostics', icon: FileSearch },
     ],
   },
   {
@@ -60,7 +52,6 @@ export function WorkspaceLayout() {
   const {
     workspaces,
     activeWorkspace,
-    pendingInvitations,
     loading,
     error,
     switchWorkspace,
@@ -77,364 +68,212 @@ export function WorkspaceLayout() {
   const [teamDesc, setTeamDesc] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const lastExternalSimUpdateRef = useRef<Record<string, number>>({});
-  const latestSimStateRef = useRef<Record<string, SimulatorTelemetryDoc>>({});
-  const connectedSimAppsRef = useRef<Array<{ applicationId: string; displayName: string }>>([]);
-
-  useEffect(() => {
-    const firestore = db;
-    const orgId = activeWorkspace?.org.id;
-    if (!firestore || !orgId || !isFirebaseConfigured) return;
-
-    let simUnsubs: Array<() => void> = [];
-    const unsubApps = onSnapshot(
-      query(collection(firestore, 'organizations', orgId, 'applications'), limit(25)),
-      (snap) => {
-        simUnsubs.forEach((fn) => fn());
-        const enabledSims = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }) as Record<string, unknown>)
-          .filter((c) => c.connectionType === 'firestore_db' && c.enabled !== false);
-
-        connectedSimAppsRef.current = enabledSims.map((c) => ({
-          applicationId: String(c.applicationId || c.id),
-          displayName: String(c.displayName || c.applicationId || c.id),
-        }));
-
-        simUnsubs = enabledSims.map((c) => {
-          const appId = String(c.applicationId || c.id);
-          const displayName = String(c.displayName || appId);
-          const externalConfig = (c.externalFirebaseConfig as ExternalFirebaseConfig | null) || null;
-          return subscribeSimulatorFirestore({
-            orgId,
-            applicationId: appId,
-            displayName,
-            externalConfig,
-            onSnapshotData: (analyzed) => {
-              lastExternalSimUpdateRef.current[appId] = Date.now();
-              latestSimStateRef.current[appId] = analyzed.telemetry;
-              void recordOrUpdateSimulatorIncident({
-                orgId,
-                applicationId: appId,
-                displayName,
-                analyzed,
-              });
-            },
-          });
-        });
-      }
-    );
-
-    // Keep all connected simulators dynamically updating healthy telemetry when tabs aren't open
-    const dynamicPulseTimer = window.setInterval(() => {
-      if (!user) return;
-      for (const app of connectedSimAppsRef.current) {
-        const lastSeen = lastExternalSimUpdateRef.current[app.applicationId] || 0;
-        if (Date.now() - lastSeen < 6500) continue;
-        const prevDoc = latestSimStateRef.current[app.applicationId] || {
-          applicationId: app.applicationId,
-          status: 'healthy',
-          simulationMode: true,
-          cpuUsagePercent: 30,
-          memoryUsagePercent: 45,
-          diskUsagePercent: 52,
-          averageLatencyMs: 24,
-          dependencies: { database: 'healthy', network: 'healthy' },
-          activeScenario: 'none',
-        };
-        const nextDoc = computeDynamicSimulatorState(prevDoc, false);
-        latestSimStateRef.current[app.applicationId] = nextDoc;
-        void (async () => {
-          try {
-            const keyHash = await hashSimulatorApiKey(defaultDesignatedApiKey(app.applicationId));
-            await setDoc(
-              doc(firestore, 'organizations', orgId, 'simulatorSync', app.applicationId),
-              {
-                ...nextDoc,
-                orgId,
-                applicationId: app.applicationId,
-                designatedApiKeyHash: keyHash,
-                simulationMode: true,
-                updatedByUid: user.uid,
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
-          } catch {
-            // Ignore transient sync error
-          }
-        })();
-      }
-    }, 8000);
-
-    return () => {
-      unsubApps();
-      simUnsubs.forEach((fn) => fn());
-      window.clearInterval(dynamicPulseTimer);
-    };
-  }, [activeWorkspace?.org.id, user]);
-
-  const initials = (profile?.displayName || user?.email || 'U')
-    .split(/\s+/)
-    .map((p) => p[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
 
   const handleCreateWorkspace = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCreateError(null);
     setCreating(true);
+    setCreateError(null);
     try {
       if (createType === 'individual') {
         await ensurePersonalWorkspace();
       } else {
-        if (!teamName.trim()) {
-          throw new Error('Team workspace name is required.');
-        }
         await createOrganization({
           name: teamName.trim(),
-          organizationName: orgName.trim(),
-          description: teamDesc.trim(),
+          organizationName: orgName.trim() || undefined,
+          description: teamDesc.trim() || undefined,
         });
       }
+      setShowCreateModal(false);
       setTeamName('');
       setOrgName('');
       setTeamDesc('');
-      setShowCreateModal(false);
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : 'Failed to create workspace.');
+      setCreateError(err instanceof Error ? err.message : 'Failed to create workspace');
     } finally {
       setCreating(false);
     }
   };
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col bg-white text-[#182230]">
-      <div className="flex items-center justify-between border-b border-[#E4E7EC] px-5 py-4">
-        <div className="flex items-center gap-2.5">
-          <ArgusLogo className="h-7 w-7" />
-          <span className="font-display text-base font-bold tracking-tight text-[#182230]">
-            Argus Sentinel
-          </span>
-        </div>
-        <button
-          type="button"
-          aria-label="Close navigation"
-          onClick={() => setMobileOpen(false)}
-          className="rounded p-1 text-[#667085] hover:bg-[#F5F7FA] md:hidden"
-        >
-          <X className="h-5 w-5" />
-        </button>
-      </div>
-
-      <div className="border-b border-[#E4E7EC] p-4 space-y-2">
-        <div className="flex items-center justify-between">
-          <label
-            htmlFor="workspace-selector"
-            className="text-[11px] font-semibold uppercase tracking-wider text-[#667085]"
-          >
-            Workspace
-          </label>
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1 rounded border border-[#E4E7EC] bg-[#F5F7FA] px-2 py-0.5 text-[11px] font-medium text-[#344B67] hover:bg-[#E4E7EC]/60"
-          >
-            <Plus className="h-3 w-3" /> New
-          </button>
-        </div>
-
-        {loading ? (
-          <div className="flex items-center gap-2 rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-3 py-2 text-xs text-[#667085]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading workspaces...
-          </div>
-        ) : workspaces.length === 0 ? (
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="w-full rounded-md border border-[#344B67]/30 bg-[#344B67]/10 px-3 py-2 text-left text-xs font-medium text-[#344B67] hover:bg-[#344B67]/15"
-          >
-            + Create Personal or Team Workspace
-          </button>
-        ) : (
-          <select
-            id="workspace-selector"
-            value={activeWorkspace?.org.id || ''}
-            onChange={(e) => switchWorkspace(e.target.value)}
-            className="w-full rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-2.5 py-2 text-sm text-[#182230] focus:border-[#344B67] focus:outline-none"
-          >
-            {workspaces.map((w) => (
-              <option key={w.org.id} value={w.org.id}>
-                {w.org.name} — {w.org.type === 'individual' ? 'Individual' : 'Team'} ({w.role})
-              </option>
-            ))}
-          </select>
-        )}
-
-        {error && <p className="text-[11px] text-[#C44747]">{error}</p>}
-
-        {pendingInvitations.length > 0 && (
-          <Link
-            to="/app/profile"
-            onClick={() => setMobileOpen(false)}
-            className="block rounded-md border border-[#B7791F]/30 bg-[#B7791F]/10 px-2.5 py-1.5 text-[11px] text-[#B7791F] hover:bg-[#B7791F]/15"
-          >
-            {pendingInvitations.length} pending team invitation(s)
-          </Link>
-        )}
-      </div>
-
-      <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-4" aria-label="Main navigation">
-        {navGroups.map((group) => (
-          <div key={group.label} className="space-y-1">
-            <p className="px-3 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#667085]">
-              {group.label}
-            </p>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const active = location.pathname === item.to;
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  onClick={() => setMobileOpen(false)}
-                  className={`flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition ${
-                    active
-                      ? 'bg-[#344B67] text-white'
-                      : 'text-[#667085] hover:bg-[#F5F7FA] hover:text-[#182230]'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {item.label}
-                </Link>
-              );
-            })}
-          </div>
-        ))}
-
-        {isPlatformAdmin && (
-          <Link
-            to="/developer-admin"
-            onClick={() => setMobileOpen(false)}
-            className="mt-2 flex items-center gap-2.5 rounded-md border border-[#B7791F]/30 bg-[#B7791F]/10 px-3 py-2 text-sm font-medium text-[#B7791F] hover:bg-[#B7791F]/15"
-          >
-            <Terminal className="h-4 w-4 shrink-0" />
-            Admin Console
-          </Link>
-        )}
-      </nav>
-
-      <div className="border-t border-[#E4E7EC] p-3">
-        <Link
-          to="/app/profile"
-          onClick={() => setMobileOpen(false)}
-          className="flex items-center gap-2.5 rounded-md p-1.5 hover:bg-[#F5F7FA]"
-        >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#344B67] text-xs font-bold text-white">
-            {initials || <UserCircle className="h-4 w-4" />}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-semibold text-[#182230]">
-              {profile?.displayName || 'Operator'}
-            </p>
-            <p className="truncate text-[11px] text-[#667085]">{user?.email}</p>
-          </div>
-        </Link>
-        <button
-          type="button"
-          onClick={() => signOut()}
-          className="mt-1.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-[#667085] hover:bg-[#F5F7FA] hover:text-[#182230]"
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          Sign Out
-        </button>
-      </div>
-    </div>
-  );
-
-  const currentSectionLabel =
-    navGroups.flatMap((g) => g.items).find((i) => i.to === location.pathname)?.label || 'Workspace';
-
   return (
-    <div className="flex min-h-screen bg-[#F5F7FA] text-[#182230]">
+    <div className="flex min-h-screen bg-[#F5F7FA] text-[#263238]">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-60 shrink-0 border-r border-[#E4E7EC] bg-white md:block">
-        {sidebarContent}
-      </aside>
-
-      {/* Mobile Drawer */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex md:hidden">
-          <div
-            className="fixed inset-0 bg-[#182230]/40"
-            onClick={() => setMobileOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-50 w-72 border-r border-[#E4E7EC] bg-white">
-            {sidebarContent}
-          </aside>
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-[#E5E7EB] bg-[#FFFFFF] lg:flex">
+        <div className="flex items-center gap-2.5 border-b border-[#E5E7EB] px-5 py-4">
+          <ArgusLogo className="h-8 w-8" />
+          <div>
+            <span className="text-sm font-bold tracking-tight text-[#263238]">Argus Sentinel</span>
+            <p className="text-[11px] font-medium text-[#4CAF4F]">Fleet Control Plane 2.0</p>
+          </div>
         </div>
-      )}
 
-      <div className="flex flex-1 flex-col min-w-0">
-        {/* Consistent Top Bar */}
-        <header className="flex items-center justify-between border-b border-[#E4E7EC] bg-white px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
+        {/* Workspace Switcher */}
+        <div className="border-b border-[#E5E7EB] p-4">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#717171]">
+            <span>Workspace</span>
             <button
               type="button"
-              aria-label="Open navigation"
-              onClick={() => setMobileOpen(true)}
-              className="rounded-md border border-[#E4E7EC] p-1.5 text-[#182230] hover:bg-[#F5F7FA] md:hidden"
+              onClick={() => setShowCreateModal(true)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[#4CAF4F] hover:bg-[#E8F5E9]"
             >
-              <Menu className="h-5 w-5" />
+              <Plus className="h-3 w-3" /> New
             </button>
-            <div className="flex items-center gap-2 text-xs text-[#667085]">
-              <span className="hidden sm:inline">Operations</span>
-              <span className="hidden sm:inline">/</span>
-              <span className="font-display text-sm font-semibold text-[#182230]">
-                {currentSectionLabel}
-              </span>
+          </div>
+          {loading ? (
+            <div className="mt-2 flex items-center gap-2 text-xs text-[#717171]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading...
             </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-[#27845A]/25 bg-[#27845A]/10 px-2.5 py-1 text-[11px] font-medium text-[#27845A]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#27845A]" />
-              Browser Session Active
-            </span>
-            <Link
-              to="/app/profile"
-              className="rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-2.5 py-1 text-xs font-medium text-[#344B67] hover:bg-[#E4E7EC]/60"
+          ) : workspaces.length > 0 ? (
+            <select
+              aria-label="Active workspace"
+              value={activeWorkspace?.org.id || ''}
+              onChange={(e) => switchWorkspace(e.target.value)}
+              className="mt-2 w-full rounded-md border border-[#E5E7EB] bg-[#F5F7FA] px-2.5 py-1.5 text-xs font-medium text-[#263238] focus:border-[#4CAF4F] focus:outline-none"
             >
-              Account
-            </Link>
+              {workspaces.map((ws) => (
+                <option key={ws.org.id} value={ws.org.id}>
+                  {ws.org.name} ({ws.role})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="mt-2 w-full rounded-md bg-[#4CAF4F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#43A047]"
+            >
+              Create Workspace
+            </button>
+          )}
+          {error && <p className="mt-1.5 text-[11px] text-rose-600">{error}</p>}
+        </div>
+
+        {/* Navigation */}
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-[#717171]">
+                {group.label}
+              </p>
+              <div className="mt-1.5 space-y-1">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active =
+                    item.to === '/app'
+                      ? location.pathname === '/app'
+                      : location.pathname.startsWith(item.to);
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className={`flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition ${
+                        active
+                          ? 'bg-[#E8F5E9] text-[#2E7D32]'
+                          : 'text-[#4D4D4D] hover:bg-[#F5F7FA] hover:text-[#263238]'
+                      }`}
+                    >
+                      <Icon className={`h-4 w-4 ${active ? 'text-[#4CAF4F]' : 'text-[#717171]'}`} />
+                      {item.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {/* User Footer */}
+        <div className="border-t border-[#E5E7EB] p-4">
+          <div className="flex items-center gap-2.5">
+            <UserCircle className="h-7 w-7 text-[#717171]" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-[#263238]">
+                {profile?.displayName || user?.email || 'Operator'}
+              </p>
+              <p className="truncate text-[11px] text-[#717171]">
+                {activeWorkspace ? activeWorkspace.role : 'No workspace'}
+              </p>
+            </div>
+            <button
+              type="button"
+              title="Sign out"
+              onClick={() => signOut()}
+              className="rounded p-1.5 text-[#717171] hover:bg-[#F5F7FA] hover:text-[#263238]"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
           </div>
+          {isPlatformAdmin && (
+            <Link
+              to="/developer-admin"
+              className="mt-2 block text-center text-[11px] font-medium text-[#4CAF4F] hover:underline"
+            >
+              Developer Admin Console
+            </Link>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between border-b border-[#E5E7EB] bg-[#FFFFFF] px-4 py-3 lg:hidden">
+          <div className="flex items-center gap-2">
+            <ArgusLogo className="h-7 w-7" />
+            <span className="text-sm font-bold text-[#263238]">Argus Sentinel</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Toggle menu"
+            onClick={() => setMobileOpen((v) => !v)}
+            className="rounded-md p-2 text-[#4D4D4D] hover:bg-[#F5F7FA]"
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
-          <div className="mx-auto max-w-7xl">
-            <Outlet />
-          </div>
+        {mobileOpen && (
+          <nav className="border-b border-[#E5E7EB] bg-[#FFFFFF] px-4 py-3 lg:hidden">
+            <div className="grid grid-cols-2 gap-1.5">
+              {navGroups.flatMap((g) => g.items).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setMobileOpen(false)}
+                    className="flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-[#4D4D4D] hover:bg-[#F5F7FA]"
+                  >
+                    <Icon className="h-4 w-4 text-[#4CAF4F]" />
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </div>
+          </nav>
+        )}
+
+        <main className="flex-1 p-5 sm:p-8">
+          <Outlet />
         </main>
       </div>
 
       {/* Create Workspace Modal */}
       {showCreateModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="create-ws-title"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
+          <div className="w-full max-w-md rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 shadow-xl">
             <div className="flex items-center justify-between">
-              <h2 id="create-ws-title" className="text-lg font-bold">
+              <h2 id="create-ws-title" className="text-lg font-bold text-[#263238]">
                 Create Workspace
               </h2>
               <button
                 type="button"
                 aria-label="Close modal"
                 onClick={() => setShowCreateModal(false)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                className="rounded p-1 text-[#717171] hover:bg-[#F5F7FA]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -442,15 +281,15 @@ export function WorkspaceLayout() {
 
             <form onSubmit={handleCreateWorkspace} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-400">Workspace Type</label>
+                <label className="block text-xs font-medium text-[#717171]">Workspace Type</label>
                 <div className="mt-1.5 grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setCreateType('individual')}
-                    className={`rounded-lg border px-3 py-2 text-sm font-medium ${
+                    className={`rounded-md border px-3 py-2 text-sm font-medium ${
                       createType === 'individual'
-                        ? 'border-cyan-500 bg-cyan-500/15 text-cyan-300'
-                        : 'border-slate-700 bg-slate-950 text-slate-400'
+                        ? 'border-[#4CAF4F] bg-[#E8F5E9] text-[#2E7D32]'
+                        : 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171]'
                     }`}
                   >
                     Individual
@@ -458,10 +297,10 @@ export function WorkspaceLayout() {
                   <button
                     type="button"
                     onClick={() => setCreateType('organization')}
-                    className={`rounded-lg border px-3 py-2 text-sm font-medium ${
+                    className={`rounded-md border px-3 py-2 text-sm font-medium ${
                       createType === 'organization'
-                        ? 'border-cyan-500 bg-cyan-500/15 text-cyan-300'
-                        : 'border-slate-700 bg-slate-950 text-slate-400'
+                        ? 'border-[#4CAF4F] bg-[#E8F5E9] text-[#2E7D32]'
+                        : 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171]'
                     }`}
                   >
                     Team
@@ -470,14 +309,13 @@ export function WorkspaceLayout() {
               </div>
 
               {createType === 'individual' ? (
-                <p className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-slate-300">
-                  Creates or retrieves your personal workspace bound to your Firebase UID. No team
-                  members required.
+                <p className="rounded-lg border border-[#E5E7EB] bg-[#F5F7FA] p-3 text-xs text-[#4D4D4D]">
+                  Creates or retrieves your personal workspace bound to your Firebase UID.
                 </p>
               ) : (
                 <>
                   <div>
-                    <label className="block text-xs font-medium text-slate-400">
+                    <label className="block text-xs font-medium text-[#717171]">
                       Team Workspace Name *
                     </label>
                     <input
@@ -485,50 +323,50 @@ export function WorkspaceLayout() {
                       value={teamName}
                       onChange={(e) => setTeamName(e.target.value)}
                       placeholder="Production Ops Team"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm focus:border-cyan-500 focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#FFFFFF] px-3 py-2 text-sm text-[#263238] focus:border-[#4CAF4F] focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-400">
+                    <label className="block text-xs font-medium text-[#717171]">
                       Organization Name (optional)
                     </label>
                     <input
                       value={orgName}
                       onChange={(e) => setOrgName(e.target.value)}
                       placeholder="Acme Corp"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm focus:border-cyan-500 focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#FFFFFF] px-3 py-2 text-sm text-[#263238] focus:border-[#4CAF4F] focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-400">
+                    <label className="block text-xs font-medium text-[#717171]">
                       Description (optional)
                     </label>
                     <input
                       value={teamDesc}
                       onChange={(e) => setTeamDesc(e.target.value)}
                       placeholder="Primary infrastructure monitoring workspace"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm focus:border-cyan-500 focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#FFFFFF] px-3 py-2 text-sm text-[#263238] focus:border-[#4CAF4F] focus:outline-none"
                     />
                   </div>
                 </>
               )}
 
               {createError && (
-                <p className="rounded bg-rose-500/10 p-2 text-xs text-rose-300">{createError}</p>
+                <p className="rounded bg-rose-50 p-2 text-xs text-rose-700">{createError}</p>
               )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="rounded-lg border border-slate-700 px-4 py-2 text-sm"
+                  className="rounded-md border border-[#E5E7EB] px-4 py-2 text-sm font-medium text-[#4D4D4D] hover:bg-[#F5F7FA]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={creating}
-                  className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+                  className="rounded-md bg-[#4CAF4F] px-4 py-2 text-sm font-semibold text-white hover:bg-[#43A047] disabled:opacity-50"
                 >
                   {creating ? 'Creating...' : 'Create Workspace'}
                 </button>

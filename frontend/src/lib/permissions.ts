@@ -1,14 +1,20 @@
 import type { HumanRole, WorkspaceType } from '../types/tenant';
 
 export interface RolePermissions {
-  canManageOrgSettings: boolean;
   canManageMembers: boolean;
+  canManageMachines: boolean;
+  canManageOrgSettings: boolean;
+  canSetAlertRecipients: boolean;
+  canViewAuditLogs: boolean;
+  canApproveRecovery: boolean;
+  canAcknowledgeIncidents: boolean;
+  canViewAllMachines: boolean;
+  assignedOnly: boolean;
+  // Compatibility aliases
   canRegisterAgents: boolean;
   canRevokeAgents: boolean;
   canAssignIncidents: boolean;
   canRequestRecovery: boolean;
-  canApproveRecovery: boolean;
-  canViewAuditLogs: boolean;
   canManageSubscription: boolean;
   canViewFinOps: boolean;
 }
@@ -19,14 +25,19 @@ export function getPermissionsForRole(
 ): RolePermissions {
   if (!role) {
     return {
-      canManageOrgSettings: false,
       canManageMembers: false,
+      canManageMachines: false,
+      canManageOrgSettings: false,
+      canSetAlertRecipients: false,
+      canViewAuditLogs: false,
+      canApproveRecovery: false,
+      canAcknowledgeIncidents: false,
+      canViewAllMachines: false,
+      assignedOnly: true,
       canRegisterAgents: false,
       canRevokeAgents: false,
       canAssignIncidents: false,
       canRequestRecovery: false,
-      canApproveRecovery: false,
-      canViewAuditLogs: false,
       canManageSubscription: false,
       canViewFinOps: false,
     };
@@ -34,16 +45,21 @@ export function getPermissionsForRole(
 
   if (workspaceType === 'individual' && role === 'owner') {
     return {
-      canManageOrgSettings: true,
       canManageMembers: false,
+      canManageMachines: true,
+      canManageOrgSettings: true,
+      canSetAlertRecipients: true,
+      canViewAuditLogs: true,
+      canApproveRecovery: true,
+      canAcknowledgeIncidents: true,
+      canViewAllMachines: true,
+      assignedOnly: false,
       canRegisterAgents: true,
       canRevokeAgents: true,
       canAssignIncidents: false,
       canRequestRecovery: true,
-      canApproveRecovery: true,
-      canViewAuditLogs: true,
       canManageSubscription: false,
-      canViewFinOps: true,
+      canViewFinOps: false,
     };
   }
 
@@ -51,54 +67,91 @@ export function getPermissionsForRole(
     case 'owner':
     case 'admin':
       return {
-        canManageOrgSettings: true,
         canManageMembers: true,
+        canManageMachines: true,
+        canManageOrgSettings: true,
+        canSetAlertRecipients: true,
+        canViewAuditLogs: true,
+        canApproveRecovery: true,
+        canAcknowledgeIncidents: true,
+        canViewAllMachines: true,
+        assignedOnly: false,
         canRegisterAgents: true,
         canRevokeAgents: true,
         canAssignIncidents: true,
         canRequestRecovery: true,
-        canApproveRecovery: true,
-        canViewAuditLogs: true,
         canManageSubscription: true,
-        canViewFinOps: true,
+        canViewFinOps: false,
       };
     case 'manager':
       return {
-        canManageOrgSettings: false,
         canManageMembers: false,
+        canManageMachines: false,
+        canManageOrgSettings: false,
+        canSetAlertRecipients: false,
+        canViewAuditLogs: false,
+        canApproveRecovery: true,
+        canAcknowledgeIncidents: true,
+        canViewAllMachines: true,
+        assignedOnly: false,
         canRegisterAgents: false,
         canRevokeAgents: false,
         canAssignIncidents: true,
         canRequestRecovery: true,
-        canApproveRecovery: true,
-        canViewAuditLogs: false,
         canManageSubscription: false,
-        canViewFinOps: true,
+        canViewFinOps: false,
       };
     case 'operator':
-    case 'staff':
       return {
-        canManageOrgSettings: false,
         canManageMembers: false,
+        canManageMachines: false,
+        canManageOrgSettings: false,
+        canSetAlertRecipients: false,
+        canViewAuditLogs: false,
+        canApproveRecovery: false,
+        canAcknowledgeIncidents: true,
+        canViewAllMachines: true,
+        assignedOnly: false,
         canRegisterAgents: false,
         canRevokeAgents: false,
         canAssignIncidents: false,
-        canRequestRecovery: true,
-        canApproveRecovery: false,
+        canRequestRecovery: false,
+        canManageSubscription: false,
+        canViewFinOps: false,
+      };
+    case 'staff':
+      return {
+        canManageMembers: false,
+        canManageMachines: false,
+        canManageOrgSettings: false,
+        canSetAlertRecipients: false,
         canViewAuditLogs: false,
+        canApproveRecovery: false,
+        canAcknowledgeIncidents: true,
+        canViewAllMachines: false,
+        assignedOnly: true,
+        canRegisterAgents: false,
+        canRevokeAgents: false,
+        canAssignIncidents: false,
+        canRequestRecovery: false,
         canManageSubscription: false,
         canViewFinOps: false,
       };
     case 'viewer':
       return {
-        canManageOrgSettings: false,
         canManageMembers: false,
+        canManageMachines: false,
+        canManageOrgSettings: false,
+        canSetAlertRecipients: false,
+        canViewAuditLogs: false,
+        canApproveRecovery: false,
+        canAcknowledgeIncidents: false,
+        canViewAllMachines: true,
+        assignedOnly: false,
         canRegisterAgents: false,
         canRevokeAgents: false,
         canAssignIncidents: false,
         canRequestRecovery: false,
-        canApproveRecovery: false,
-        canViewAuditLogs: false,
         canManageSubscription: false,
         canViewFinOps: false,
       };
@@ -106,21 +159,20 @@ export function getPermissionsForRole(
 }
 
 /**
- * Scopes workspace items (applications, incidents, telemetry) to the systems explicitly
- * assigned to a staff member. Owners and admins always retain full workspace visibility.
+ * Scopes workspace items (machines, metrics, incidents) to the systems explicitly
+ * assigned to a staff member.
  */
 export function filterByAssignedSystems<T extends object>(
   items: T[],
-  membership: { role: HumanRole; assignedApplicationIds?: string[] } | null | undefined
+  membership: { role: HumanRole; assignedApplicationIds?: string[]; assignedAgentIds?: string[] } | null | undefined
 ): T[] {
   if (!membership) return items;
-  if (membership.role === 'owner' || membership.role === 'admin') return items;
-  const allowed = membership.assignedApplicationIds;
-  if (!allowed || allowed.length === 0) return items;
+  if (membership.role !== 'staff') return items;
+  const allowed = membership.assignedAgentIds ?? membership.assignedApplicationIds ?? [];
   const allowedSet = new Set(allowed.map((id) => id.toLowerCase()));
   return items.filter((item) => {
     const rec = item as Record<string, unknown>;
-    const candidate = String(rec.applicationId || rec.agentId || rec.id || '').toLowerCase();
+    const candidate = String(rec.agentId || rec.applicationId || rec.id || '').toLowerCase();
     return allowedSet.has(candidate);
   });
 }

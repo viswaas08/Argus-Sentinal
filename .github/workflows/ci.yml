@@ -68,5 +68,10 @@ jobs:
       - name: Validate Python syntax and workflow YAML
         run: |
           pip install -r requirements-test.txt
-          python -m compileall -q host_agent argus_runtime scripts tests
+          python -m compileall -q argus_runtime scripts tests
           python -c "import glob, yaml; [yaml.safe_load(open(f, encoding='utf-8')) for f in glob.glob('.github/workflows/*.yml')]; print('Workflow YAML valid')"
+
+      - name: Validate Backend (Node)
+        run: |
+          npm ci --prefix backend
+          npm test --prefix backend

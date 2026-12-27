@@ -2,210 +2,171 @@ import { Link } from 'react-router-dom';
 import {
   Activity,
   ArrowRight,
-  CheckCircle2,
   Cpu,
   Lock,
-  Sparkles,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Terminal,
 } from 'lucide-react';
 import { ArgusLogo } from '../components/ui/ArgusLogo';
 
+const CAPABILITIES = [
+  {
+    icon: Cpu,
+    title: 'Local-First Rust Agent',
+    description:
+      'Lightweight native Windows & Linux background service with SQLite storage, hardware/process/service monitoring, and offline autonomy.',
+  },
+  {
+    icon: RefreshCw,
+    title: 'Hybrid Cloud Sync',
+    description:
+      'Immediate upload for critical incidents and recovery results; lightweight 2-minute heartbeats and configurable 2-hour telemetry summaries.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'Deterministic 7-Stage Recovery',
+    description:
+      'Human-approved capability execution with allowlists, idempotent command dispatch, and 30-second continuous post-restart verification.',
+  },
+  {
+    icon: Activity,
+    title: 'Advisory Root-Cause AI',
+    description:
+      'Server-side AdaptationLabs AI summarizes incident evidence and trends without ever directly executing or approving host commands.',
+  },
+];
+
 export function LandingPage() {
   return (
-    <div className="min-h-screen bg-[#F5F7FA] text-[#182230]">
-      {/* Compact Top Navigation */}
-      <header className="border-b border-[#E4E7EC] bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3.5 sm:px-6">
-          <Link to="/" className="flex items-center gap-2.5">
-            <ArgusLogo className="h-8 w-8" />
-            <span className="font-display text-base font-bold tracking-tight text-[#182230]">
-              Argus Sentinel
-            </span>
-          </Link>
-          <nav className="flex items-center gap-4 sm:gap-6">
-            <a
-              href="#capabilities"
-              className="hidden text-sm font-medium text-[#667085] hover:text-[#182230] sm:inline"
-            >
-              Capabilities
-            </a>
-            <a
-              href="#architecture"
-              className="hidden text-sm font-medium text-[#667085] hover:text-[#182230] sm:inline"
-            >
-              Architecture
-            </a>
+    <div className="min-h-screen bg-[#FFFFFF] text-[#263238]">
+      {/* Header */}
+      <header className="border-b border-[#E5E7EB] bg-[#FFFFFF]">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
+          <div className="flex items-center gap-3">
+            <ArgusLogo className="h-9 w-9" />
+            <div>
+              <span className="text-lg font-bold tracking-tight text-[#263238]">Argus Sentinel</span>
+              <span className="ml-2 rounded-full bg-[#E8F5E9] px-2 py-0.5 text-[11px] font-semibold text-[#2E7D32]">
+                2.0
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
             <Link
               to="/login"
-              className="text-sm font-medium text-[#344B67] hover:text-[#182230]"
+              className="rounded-md px-4 py-2 text-sm font-medium text-[#4CAF4F] hover:bg-[#E8F5E9]"
             >
-              Sign in
+              Sign In
             </Link>
             <Link
               to="/register"
-              className="rounded-md bg-[#344B67] px-4 py-2 text-sm font-semibold text-white hover:bg-[#2a3d54]"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#4CAF4F] px-4 py-2 text-sm font-semibold text-white hover:bg-[#43A047]"
             >
-              Get Started
+              Get Started <ArrowRight className="h-4 w-4" />
             </Link>
-          </nav>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:py-20 space-y-20">
-        {/* Asymmetric 7:5 Editorial Hero */}
-        <section className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
-          <div className="lg:col-span-7 space-y-6">
-            <p className="font-mono text-xs font-medium uppercase tracking-widest text-[#54799F]">
-              Enterprise Infrastructure Intelligence
-            </p>
-            <h1 className="font-display text-4xl font-bold leading-tight tracking-tight text-[#182230] sm:text-5xl">
-              Detect anomalies early. Prioritize with Adaptation AI. Recover under human control.
+      {/* Hero */}
+      <section className="bg-[#F5F7FA] py-20">
+        <div className="mx-auto grid max-w-6xl items-center gap-12 px-6 lg:grid-cols-2">
+          <div>
+            <span className="inline-flex items-center gap-2 rounded-full bg-[#E8F5E9] px-3 py-1 text-xs font-semibold text-[#2E7D32]">
+              <Server className="h-3.5 w-3.5" /> Local-First Distributed Infrastructure Control Plane
+            </span>
+            <h1 className="mt-5 text-4xl font-bold leading-tight tracking-tight text-[#263238] sm:text-5xl">
+              Autonomous local monitoring with{' '}
+              <span className="text-[#4CAF4F]">human-approved recovery</span>.
             </h1>
-            <p className="max-w-2xl text-base leading-relaxed text-[#667085]">
-              Argus Sentinel unifies live telemetry monitoring, Adaptation AI incident
-              prioritization (P1–P5), and human-gated recovery workflows across connected
-              applications and simulated infrastructure consoles.
+            <p className="mt-4 text-base leading-relaxed text-[#717171]">
+              Monitor Windows and Linux hosts with a native Rust background service. Detect service
+              failures locally, sync critical incidents immediately, and verify every approved
+              recovery across your entire fleet.
             </p>
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+            <div className="mt-8 flex flex-wrap gap-3">
               <Link
                 to="/register"
-                className="inline-flex items-center gap-2 rounded-md bg-[#344B67] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#2a3d54]"
+                className="inline-flex items-center gap-2 rounded-md bg-[#4CAF4F] px-6 py-3 text-sm font-semibold text-white hover:bg-[#43A047]"
               >
-                Create Workspace <ArrowRight className="h-4 w-4" />
+                Launch Workspace <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
                 to="/login"
-                className="inline-flex items-center gap-2 rounded-md border border-[#E4E7EC] bg-white px-5 py-2.5 text-sm font-semibold text-[#182230] hover:bg-[#F5F7FA]"
+                className="inline-flex items-center gap-2 rounded-md border border-[#E5E7EB] bg-[#FFFFFF] px-6 py-3 text-sm font-semibold text-[#263238] hover:bg-[#F5F7FA]"
               >
-                Sign In to Console
+                <Terminal className="h-4 w-4 text-[#4CAF4F]" /> Fleet Console
               </Link>
             </div>
           </div>
 
-          {/* Right 5-col Live Operational Architecture Preview */}
-          <div className="lg:col-span-5">
-            <div className="rounded-lg border border-[#E4E7EC] bg-white p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-[#E4E7EC] pb-3">
-                <div>
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-[#667085]">
-                    Operational Pipeline
-                  </p>
-                  <h2 className="font-display text-sm font-semibold text-[#182230]">
-                    End-to-End Incident Lifecycle
-                  </h2>
-                </div>
-                <span className="rounded-md border border-[#27845A]/30 bg-[#27845A]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#27845A]">
-                  Zero-Trust Gate
-                </span>
-              </div>
-
-              <div className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-3 py-2.5">
-                  <span className="flex items-center gap-2 font-medium text-[#182230]">
-                    <Activity className="h-4 w-4 text-[#54799F]" />
-                    1. Telemetry Ingestion
-                  </span>
-                  <span className="font-mono text-[11px] text-[#667085]">API Key / Agent</span>
-                </div>
-                <div className="flex items-center justify-between rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-3 py-2.5">
-                  <span className="flex items-center gap-2 font-medium text-[#182230]">
-                    <Sparkles className="h-4 w-4 text-[#344B67]" />
-                    2. Adaptation AI Prioritization
-                  </span>
-                  <span className="font-mono text-[11px] text-[#344B67]">P1–P5 Scoring</span>
-                </div>
-                <div className="flex items-center justify-between rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-3 py-2.5">
-                  <span className="flex items-center gap-2 font-medium text-[#182230]">
-                    <Lock className="h-4 w-4 text-[#B7791F]" />
-                    3. Human Approval Gate
-                  </span>
-                  <span className="font-mono text-[11px] text-[#B7791F]">Allowlisted Actions</span>
-                </div>
-                <div className="flex items-center justify-between rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-3 py-2.5">
-                  <span className="flex items-center gap-2 font-medium text-[#182230]">
-                    <CheckCircle2 className="h-4 w-4 text-[#27845A]" />
-                    4. Independent Verification
-                  </span>
-                  <span className="font-mono text-[11px] text-[#27845A]">Audited</span>
-                </div>
-              </div>
+          <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 shadow-sm">
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-4">
+              <span className="text-sm font-semibold text-[#263238]">Architecture Guarantees</span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F5E9] px-2.5 py-0.5 text-xs font-medium text-[#2E7D32]">
+                <Lock className="h-3 w-3" /> Zero Inbound Ports
+              </span>
             </div>
+            <dl className="mt-4 grid grid-cols-2 gap-4 text-sm">
+              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
+                <dt className="text-xs text-[#717171]">Metrics Sampling</dt>
+                <dd className="mt-1 font-bold text-[#263238]">15s Local SQLite</dd>
+              </div>
+              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
+                <dt className="text-xs text-[#717171]">Critical Incidents</dt>
+                <dd className="mt-1 font-bold text-[#4CAF4F]">Immediate Sync</dd>
+              </div>
+              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
+                <dt className="text-xs text-[#717171]">Routine Telemetry</dt>
+                <dd className="mt-1 font-bold text-[#263238]">2h Summaries</dd>
+              </div>
+              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
+                <dt className="text-xs text-[#717171]">Recovery Proof</dt>
+                <dd className="mt-1 font-bold text-[#4CAF4F]">30s Verification</dd>
+              </div>
+            </dl>
           </div>
-        </section>
+        </div>
+      </section>
 
-        {/* Asymmetric 8:4 Section: Capabilities */}
-        <section id="capabilities" className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="rounded-lg border border-[#E4E7EC] bg-white p-6 lg:col-span-8 space-y-4">
-            <p className="font-mono text-[11px] uppercase tracking-wider text-[#54799F]">
-              Monitoring & Intelligence
-            </p>
-            <h2 className="font-display text-2xl font-bold text-[#182230]">
-              Built for deterministic visibility and transparent AI triage
+      {/* Capabilities */}
+      <section className="py-16">
+        <div className="mx-auto max-w-6xl px-6">
+          <div className="text-center">
+            <h2 className="text-2xl font-bold text-[#263238] sm:text-3xl">
+              Built for real production hosts
             </h2>
-            <p className="text-sm leading-relaxed text-[#667085]">
-              Connect applications via designated API keys or register simulated devices through
-              single-use Agent Service keys. Telemetry anomalies are evaluated using robust
-              statistical thresholds and prioritized by Adaptation AI with explicit severity,
-              business impact, and urgency factors.
+            <p className="mt-2 text-sm text-[#717171]">
+              Every component operates deterministically offline and converges cleanly with the cloud.
             </p>
-            <div className="grid gap-4 pt-2 sm:grid-cols-2">
-              <div className="rounded-md border border-[#E4E7EC] bg-[#F5F7FA] p-4">
-                <h3 className="font-display text-sm font-semibold text-[#182230]">
-                  Adaptation AI Prioritization
-                </h3>
-                <p className="mt-1 text-xs text-[#667085]">
-                  Every recorded incident receives a P1–P5 band, numeric score, and natural-language
-                  rationale via your configured Cloudflare or Render AI proxy.
-                </p>
-              </div>
-              <div className="rounded-md border border-[#E4E7EC] bg-[#F5F7FA] p-4">
-                <h3 className="font-display text-sm font-semibold text-[#182230]">
-                  Simulated Application Consoles
-                </h3>
-                <p className="mt-1 text-xs text-[#667085]">
-                  Test KernelWatch Linux, Windows Health, InfraPulse Fleet, and Agent Service
-                  devices safely without touching physical host operating systems.
-                </p>
-              </div>
-            </div>
           </div>
+          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+            {CAPABILITIES.map((cap) => {
+              const Icon = cap.icon;
+              return (
+                <div
+                  key={cap.title}
+                  className="rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 shadow-xs transition hover:border-[#4CAF4F]/50"
+                >
+                  <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#E8F5E9] text-[#4CAF4F]">
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <h3 className="mt-4 text-base font-semibold text-[#263238]">{cap.title}</h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#717171]">{cap.description}</p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
 
-          <div
-            id="architecture"
-            className="rounded-lg border border-[#E4E7EC] bg-white p-6 lg:col-span-4 flex flex-col justify-between space-y-4"
-          >
-            <div className="space-y-3">
-              <Cpu className="h-5 w-5 text-[#344B67]" />
-              <h2 className="font-display text-lg font-bold text-[#182230]">
-                Safety-First Recovery
-              </h2>
-              <p className="text-xs leading-relaxed text-[#667085]">
-                AI recommendations never execute autonomously. Operators review action previews,
-                approve allowlisted remediations, and verify post-action health states with full
-                Firestore audit trails.
-              </p>
-            </div>
-            <Link
-              to="/login"
-              className="inline-flex items-center justify-between rounded-md border border-[#E4E7EC] bg-[#F5F7FA] px-3.5 py-2.5 text-xs font-semibold text-[#344B67] hover:bg-[#E4E7EC]/60"
-            >
-              <span>Open Operations Console</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-        </section>
-      </main>
-
-      <footer className="border-t border-[#E4E7EC] bg-white py-6">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 text-xs text-[#667085] sm:px-6">
-          <span>Argus Sentinel — Multi-Tenant Infrastructure Operations</span>
-          <div className="flex items-center gap-4">
-            <Link to="/login" className="hover:text-[#182230]">
-              Sign in
-            </Link>
-            <Link to="/register" className="hover:text-[#182230]">
-              Register
-            </Link>
-          </div>
+      {/* Footer */}
+      <footer className="bg-[#263238] py-8 text-xs text-slate-300">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6">
+          <span className="font-semibold text-white">Argus Sentinel 2.0</span>
+          <span>Local-First Rust Agent · Firebase Control Plane · Human-Approved Recovery</span>
         </div>
       </footer>
     </div>

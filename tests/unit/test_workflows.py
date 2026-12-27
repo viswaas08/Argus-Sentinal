@@ -25,5 +25,5 @@ def test_release_workflow_restricted_to_tags_and_dispatch():
     assert "v*" in on_cfg["push"]["tags"]
     assert "workflow_dispatch" in on_cfg
     assert rel["jobs"]["publish-release"]["if"] == "startsWith(github.ref, 'refs/tags/v')"
-    assert "argus_agent.spec" in rel_text
+    assert "cargo build --release -p argus-agent -p argus-helper" in rel_text
     assert "argus_agent_linux.spec" in rel_text

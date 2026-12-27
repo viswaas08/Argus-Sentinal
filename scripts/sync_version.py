@@ -30,24 +30,28 @@ def read_component_versions(repo_root: Path = REPO_ROOT) -> Dict[str, str]:
     if not cargo_match:
         raise ValueError("Could not locate version in src-tauri/Cargo.toml")
 
-    agent_init = (repo_root / "host_agent" / "argus_agent" / "__init__.py").read_text(encoding="utf-8")
-    agent_match = re.search(r'(?m)^__version__\s*=\s*"([^"]+)"', agent_init)
+    agent_cargo = (repo_root / "agent" / "Cargo.toml").read_text(encoding="utf-8")
+    agent_match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', agent_cargo)
     if not agent_match:
-        raise ValueError("Could not locate __version__ in host_agent/argus_agent/__init__.py")
+        raise ValueError("Could not locate version in agent/Cargo.toml")
 
-    pyproject_text = (repo_root / "host_agent" / "pyproject.toml").read_text(encoding="utf-8")
-    if 'attr = "argus_agent.__version__"' in pyproject_text:
-        pyproject_ver = agent_match.group(1)
-    else:
-        pm = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject_text)
-        pyproject_ver = pm.group(1) if pm else ""
+    helper_cargo = (repo_root / "helper" / "Cargo.toml").read_text(encoding="utf-8")
+    helper_match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', helper_cargo)
+    if not helper_match:
+        raise ValueError("Could not locate version in helper/Cargo.toml")
+
+    shared_cargo = (repo_root / "shared" / "Cargo.toml").read_text(encoding="utf-8")
+    shared_match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', shared_cargo)
+    if not shared_match:
+        raise ValueError("Could not locate version in shared/Cargo.toml")
 
     return {
         "src-tauri/tauri.conf.json": str(tauri_conf.get("version", "")),
         "src-tauri/Cargo.toml": cargo_match.group(1),
         "connection-center/package.json": str(cc_pkg.get("version", "")),
-        "host_agent/argus_agent/__init__.py": agent_match.group(1),
-        "host_agent/pyproject.toml": pyproject_ver,
+        "agent/Cargo.toml": agent_match.group(1),
+        "helper/Cargo.toml": helper_match.group(1),
+        "shared/Cargo.toml": shared_match.group(1),
     }
 
 

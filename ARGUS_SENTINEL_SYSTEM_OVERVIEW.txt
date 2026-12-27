@@ -1,0 +1,258 @@
+ARGUS SENTINEL — COMPLETE ARCHITECTURE, ADAPTION AI, WORKFLOW, REGISTRATION,
+4 IN-SYSTEM AGENTS & WINDOWS APP TECHNICAL SPECIFICATION
+================================================================================
+Version: 1.0.10
+Live Web App: https://argus-sentinal.web.app
+GitHub Repo: https://github.com/viswaas08/Argus-Sentinal
+
+================================================================================
+1. SYSTEM & CLOUD ARCHITECTURE
+================================================================================
+Argus Sentinel is a multi-tenant infrastructure observability, incident
+correlation, AI-assisted prioritization, and human-approved recovery control
+plane. Its architecture is split into six coordinated layers:
+
+A. Web Control Plane (frontend/)
+   - Stack: React 19, Vite 6, TypeScript, Tailwind CSS v4, React Router 7,
+     Firebase Web SDK v11.
+   - Deployed to Firebase Hosting (https://argus-sentinal.web.app) via
+     firebase.json (public: frontend/dist, SPA rewrite to /index.html).
+   - Provides Executive Light UI for Overview (/app), Applications
+     (/app/applications), Live Monitoring (/app/monitoring), Unified Incidents  &
+     Recovery (/app/incidents, plus compatibility routes /app/command-center and
+     /app/recovery), Members & Access (/app/team), Settings (/app/settings),
+     4 built-in simulators (/sim/*), and Developer Admin (/developer-admin).
+
+B. Cloud Identity & Multi-Tenant Data Plane (firebase/)
+   - Firebase Authentication: Email/Password and Google OAuth with
+     browserPopupRedirectResolver and account selection (prompt: select_account).
+   - Cloud Firestore: Multi-tenant collections scoped under organizations/{orgId}/:
+     members, invitations, applications, simulatorSync, telemetry, incidents,
+     recoveryExecutions, simulatorCommands, verificationResults, ai_analyses,
+     agents, metrics, and audit_logs.
+   - Security Rules (firebase/firestore.rules): Enforces workspace membership
+     (isMember), owner/admin checks (isOrgAdminOrOwner), recovery approval checks
+     (canApproveRecovery), bound host agent checks (isBoundAgent), and strictly
+     append-only audit_logs (allow update, delete: if false;).
+
+C. Server-Side AdaptationLabs AI Proxies (render-ai-proxy/ & cloudflare-ai-worker/)
+   - Keeps ADAPTION_API_KEY strictly server-side; never bundled in Vite or
+     stored in Firestore/localStorage.
+   - Render Proxy (render-ai-proxy/server.js, package.json): Node.js + Express +
+     CORS exposing GET /health and POST /api/ai/analyze.
+   - Cloudflare Worker (cloudflare-ai-worker/src/index.js, wrangler.toml): Edge
+     proxy alternative exposing the same /health and /api/ai/analyze contract.
+
+D. On-System Python Host Agent (host_agent/argus_agent/)
+   - Runs as a native background OS service (Windows Service / Linux systemd).
+   - Collects CPU, memory, disk, network, database, and service telemetry
+     (collectors/), buffers offline samples in SQLite (storage/offline_queue.py),
+     stores credentials using Windows DPAPI or restricted Linux permissions
+     (security/credentials.py), and executes allowlisted host recovery actions
+     (recovery/executor.py, security/allowlist.py).
+
+E. Python AsyncIO AI Runtime & 4-Agent Orchestrator (argus_runtime/)
+   - Supervised service runner (service_runner.py) managing the AsyncIO
+     ArgusOrchestrator (orchestrator.py), local HTTP API (ai/http_server.py),
+     API gateway (api_gateway.py), deterministic policies (policy/priority.py,
+     policy/recovery_policy.py), FinOps analyzer (finops/analyzer.py), and
+     AdaptationLabs provider (ai/adaption_provider.py).
+
+F. Windows/Linux Desktop Connection Center & Installers (connection-center/,
+   src-tauri/, installers/)
+   - Tauri v2 desktop app embedding a React + TypeScript UI over a Rust IPC
+     bridge for machine registration, enrollment claiming, and local service
+     diagnostics.
+
+================================================================================
+2. USAGE OF ADAPTATIONLABS AI (ADAPTION AI)
+================================================================================
+AdaptationLabs AI is used strictly as an advisory reasoning layer and never
+replaces deterministic monitoring, security enforcement, or recovery verification.
+
+A. Where AdaptationLabs AI Is Called
+   1. Backend Proxy (render-ai-proxy/server.js & cloudflare-ai-worker/src/index.js):
+      - Calls ${ADAPTION_BASE_URL}/chat/completions (default:
+        https://api.prod.adaptionlabs.ai/api/v1) using ADAPTION_MODEL (default:
+        gemma-4-26b-a4b-it) and Bearer ADAPTION_API_KEY.
+      - Instructs the model to return structured JSON with:
+        probableRootCause, predictedRisk (low|medium|high), priorityBand (P1..P5),
+        priorityScore (1.0..5.0), severity (1..5), businessImpact (1..5),
+        urgency (1..5), priorityReason, recommendedActionId (constrained to the
+        provided allowlistedActions), reason, and confidence (0..1).
+   2. Python Runtime Provider (argus_runtime/argus_runtime/ai/adaption_provider.py):
+      - AdaptionProvider wraps the AdaptationLabs OpenAI-compatible API with
+        prompt-injection guardrails (<untrusted_context> data isolation),
+        20s timeout, and up to 2 retries.
+      - Produces IncidentAnalysisOutput and DiagnosticAnalysisOutput.
+
+B. Cost, Latency & Reliability Optimization (frontend/src/services/ai/workerAiClient.ts)
+   - Evidence Fingerprinting: buildEvidenceFingerprint() buckets CPU/Memory
+     (<75, 75-89, >=90) and Latency (<250, 250-799, >=800) so minor 1-2% metric
+     fluctuations do not trigger repeat LLM calls.
+   - In-Flight Deduplication: Concurrent requests for the same fingerprint share
+     one promise (inFlightAiRequests).
+   - Cooldown Caching: Responses are cached for 60 seconds (AI_COOLDOWN_MS);
+     duplicate calls within the cooldown are skipped and logged as 'suppressed'.
+   - Bounded Context & Timeout: buildCompactTelemetryContext() caps evidence to 8
+     trimmed lines without secrets, enforced by a 12-second AbortController.
+   - Deterministic Fallback: If the AI proxy is offline or fails, incident
+     creation, priority scoring, and recovery continue deterministically.
+
+C. Accurate UI Attribution (frontend/src/components/ui/AiAttributionTag.tsx)
+   - Displays exact provenance badges with tooltips: AI Analyzed, AI Prioritized,
+     AI Recommendation, AI Summary, Deterministic, AI Pending, AI Unavailable,
+     and AI Stale. Never shows AI badges for rule-based fallback results.
+   - Settings (/app/settings in ProfilePage.tsx) displays live AI usage summary
+     (Successful AI, Suppressed (Dedup), Failed / Error, Avg Latency, Last
+     Success) and paginated usage logs.
+
+================================================================================
+3. COMPLETE END-TO-END WORKFLOW
+================================================================================
+1. Sign-In & Workspace Selection (AuthPage.tsx, AuthContext.tsx, TenantContext.tsx):
+   - User selects Individual or Organization on /login or /register and signs in
+     via Email/Password or Google OAuth.
+   - Individual routes to personal_{uid} (owner); Organization routes to the
+     team workspace (auto-provisioning one if none exists).
+2. Team Roles & Per-System Access (TeamPage.tsx, permissions.ts):
+   - Organization owners/admins invite members, assign roles (admin, manager,
+     operator, staff, viewer), and assign specific systems
+     (assignedApplicationIds). filterByAssignedSystems() scopes Overview, Live
+     Monitoring, and Incidents views for non-admin staff.
+3. Telemetry Ingestion & Live Monitoring (MonitoringPage.tsx, WorkspaceLayout.tsx):
+   - Receives real-time Firestore telemetry and HTTPS polling updates.
+   - Displays Source Status Table, Selected Source Detail, and Recent source
+     incidents (filtering out healthy heartbeats to show only actual faults).
+4. Incident Correlation (incidentRecorder.ts):
+   - buildIncidentFingerprint(orgId, applicationId, anomalyType) correlates
+     repeated observations onto the existing active incident (querying up to 50
+     matching docs) without creating duplicates on every poll.
+5. Device-Scoped Triage & 7-Stage Recovery (IncidentsPage.tsx,
+   IntegratedRecoveryWorkflow.tsx, recoveryClient.ts):
+   - Incidents are grouped by real device identity with open P1 issues pinned at
+     the top of each device group.
+   - Selecting Open recovery opens the 7-stage pipeline inside the incident's
+     Recovery tab:
+     Stage 1: Validate target (incident ID, registered app match, open status)
+     Stage 2: Discover capabilities (HTTPS endpoint or simulator allowlist)
+     Stage 3: Select allowlisted action & target component
+     Stage 4: Generate non-mutating preview (auto-invalidated if inputs change)
+     Stage 5: Explicit human approval (role-gated, audited to audit_logs)
+     Stage 6: Idempotent execution (UUID idempotencyKey, duplicate-submit
+              guard, written to recoveryExecutions)
+     Stage 7: Independent verification (verifyRecoveryIndependently or
+              verifyFirestoreRecoverySnapshot, written to verificationResults;
+              incident resolves only after verification passes).
+6. Role-Gated Central Reset (ProfilePage.tsx, incidentRecorder.ts):
+   - Individual owners and Organization admins/owners can open Danger Zone ->
+     Review reset -> type workspace name to clear telemetry, incidents,
+     executions, commands, verifications, and AI logs while retaining
+     immutable audit_logs and simulator state.
+
+================================================================================
+4. REGISTRATION & CONNECTION FLOW
+================================================================================
+A. User & Workspace Registration
+   - Web users register at /register (AuthPage.tsx), creating users/{uid},
+     organizations/{orgId}, and organizations/{orgId}/members/{uid}.
+
+B. Application / Source Registration (/app/applications -> ApplicationsPage.tsx)
+   - Operators register monitored sources (HTTPS endpoints, Firestore-synced
+     simulators, or Host Agent targets) inside organizations/{orgId}/applications.
+
+C. On-System Machine Enrollment & Connection
+   - Via Desktop Connection Center (connection-center/src/pages/RegistrationPage.tsx)
+     or CLI (host_agent/argus_agent/cli.py):
+     1. Operator signs in to Firebase Auth inside the Connection Center and picks
+        an active Organization workspace, Machine Name, and Environment
+        (Development, Testing, Staging, Production).
+     2. A single-use enrollment token is generated/claimed (SHA-256 hashed for
+        verification).
+     3. CLI enrollment (--enroll / --enroll-stdin) calls claim_enrollment(),
+        stores agent credentials securely in CredentialStore (Windows DPAPI /
+        Linux restricted file), and saves local config (argus-agent.conf).
+     4. Installers (installers/windows/install-argus.ps1 or
+        installers/linux/install-argus.sh) install the background service
+        (ArgusHostAgent on Windows, argus-agent.service on Linux), verify
+        --health, and begin streaming heartbeats and telemetry.
+
+D. AdaptationLabs AI Proxy Binding (/app/settings -> ProfilePage.tsx)
+   - Operator enters the deployed Render (https://<service>.onrender.com) or
+     Cloudflare Worker HTTPS URL and clicks Save & Bind Worker.
+   - ProfilePage calls checkAiWorkerHealth() (GET /health) and persists the URL
+     to users/{uid}.aiWorkerUrl via bindAiWorkerUrl().
+
+================================================================================
+5. THE 4 IN-SYSTEM AGENTS: WORKING & WORKFLOW
+================================================================================
+Inside argus_runtime/argus_runtime/orchestrator.py, ArgusOrchestrator runs four
+concurrent AsyncIO worker loops backed by separate asyncio.Queue channels,
+per-worker heartbeats (WorkerHeartbeat), 60-second task leases, idempotency-key
+deduplication (seen_idempotency_keys), and dead-letter expiration handling:
+
+1. PredictionAgent (argus_runtime/argus_runtime/agents/prediction.py)
+   - Working: Fits a scikit-learn LinearRegression model over time-series metric
+     values (CPU, memory, disk, latency; requires >= 4 samples). Computes slope,
+     R^2 confidence, and estimated steps/minutes to threshold (default 90.0).
+   - Output: riskLevel (low|medium|high), forecastHorizon (stable, <= 30m,
+     <= 2h, > 2h), confidence, and capacity recommendation.
+
+2. DetectionAgent (argus_runtime/argus_runtime/agents/detection.py)
+   - Working: Evaluates incoming host telemetry against deterministic static
+     thresholds (CPU >= 92%, Memory >= 90%, Disk >= 92%, service state in
+     stopped/failed/inactive) plus IsolationForest anomaly scoring over history
+     vectors when available.
+   - Deduplication: Generates deterministic SHA-256 deduplication_key from
+     "{org_id}:{host_id}:{anomaly_type}:{target}".
+
+3. RecoveryAgent (argus_runtime/argus_runtime/agents/recovery.py)
+   - Working: Maps detected anomalyType + host_os to an allowlist-constrained
+     remediation proposal:
+     * service_failure -> restart_windows_service (Windows) or
+                          restart_systemd_service (Linux)
+     * application_downtime / other -> run_health_check
+   - Safety: Always sets requiresHumanApproval = True, status =
+     "pending_approval", a 30-minute expiresAt window, and explicit
+     verificationSteps. Never executes commands autonomously.
+
+4. VerificationAgent (argus_runtime/argus_runtime/agents/verification.py)
+   - Working: Compares before_telemetry and after_telemetry (or handles
+     timed_out = True) across OS services (running/active), applications
+     (available == True), and databases (available == True).
+   - Outcome: Returns "recovered", "partially_recovered", "recovery_failed", or
+     "verification_timeout" so incidents close only upon verified recovery.
+
+In-System Orchestrator Pipeline Workflow:
+  Telemetry Ingest -> PredictionAgent (trend forecast)
+                   -> DetectionAgent (threshold + IsolationForest anomaly)
+                   -> RecoveryAgent (allowlisted pending_approval plan)
+                   -> Human Approval Gate (UI / API)
+                   -> Host Agent Executor (allowlisted command)
+                   -> VerificationAgent (before/after telemetry verification)
+
+================================================================================
+6. LANGUAGES & TECHNOLOGIES FOR THE WINDOWS APP
+================================================================================
+The Argus Sentinel Windows desktop & background service stack uses four
+languages across its components:
+
+1. Rust (Edition 2021) — src-tauri/Cargo.toml, src-tauri/src/*.rs
+   - Powers the Tauri v2 native Windows desktop shell
+     (com.argussentinel.connectioncenter), window management, security CSP,
+     local logging, and IPC bridge to the host OS.
+2. TypeScript + React 19 (JSX/TSX) + CSS (Tailwind) — connection-center/
+   - Powers the Connection Center desktop UI (Setup Wizard, Machine
+     Registration, Integration Center, Diagnostics & Logs, Updates Lifecycle)
+     bundled with Vite 6 into connection-center/dist.
+3. Python 3.12+ — host_agent/argus_agent/ and argus_runtime/argus_runtime/
+   - Powers the Windows background service (ArgusHostAgent via
+     windows/win_service_host.py, windows/win_services.py), telemetry
+     collectors, Windows DPAPI credential protection, SQLite offline queue,
+     and the 4-agent AsyncIO AI runtime.
+4. PowerShell (5.1 & 7+) & Inno Setup (.iss) / PyInstaller (.spec) —
+   installers/windows/
+   - install-argus.ps1, install-runtime.ps1, uninstall-argus.ps1,
+     uninstall-runtime.ps1 automate service installation, SHA-256 verification,
+     and health checks; argus_agent.spec packages argus-agent.exe;
+     ArgusAgentSetup.iss builds the Windows GUI installer.

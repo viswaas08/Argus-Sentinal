@@ -38,3 +38,9 @@ ui-debug.log
 *.sqlite
 *.sqlite3
 *.log
+
+# Rust / Tauri build artifacts
+target/
+src-tauri/gen/
+src-tauri/resources/*.exe
+ARGUS SENTINAL.zip

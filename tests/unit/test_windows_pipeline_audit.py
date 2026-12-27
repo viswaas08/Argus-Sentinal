@@ -48,7 +48,7 @@ def test_release_workflow_has_version_preflight_and_windows_ci_integration():
     wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "version-preflight:" in wf
     assert "windows-install-integration:" in wf
-    assert "cargo test --manifest-path src-tauri/Cargo.toml" in wf
+    assert "cargo test --workspace" in wf
     assert "Argus-Sentinel-Desktop-Setup-$ver-windows-x64.exe" in wf
     assert "Argus-Sentinel-Standalone-HostAgent-$ver-windows-x64.exe" in wf
     assert "sc.exe delete ArgusHostAgent" in wf
@@ -104,92 +104,11 @@ def test_powershell_51_sc_create_argument_line_and_exit_code(tmp_path: Path):
     assert payload["correlationId"] == "corr-ps-test"
 
 
-def test_enrollment_payload_excludes_firestore_sdk_metadata():
-    from argus_agent.authentication.enrollment import build_claimed_enrollment_payload
-
-    doc = {
-        "id": "enr_123",
-        "updateTime": "2026-12-05T10:00:00Z",
-        "name": "projects/p/databases/(default)/documents/organizations/o/enrollments/enr_123",
-        "enrollmentId": "enr_123",
-        "orgId": "o",
-        "agentId": "ag_1",
-        "tokenHash": "abc",
-        "createdAt": "2026-12-05T09:50:00Z",
-        "expiresAt": "2026-12-05T10:00:00Z",
-        "createdByUid": "u_admin",
-    }
-    claimed = build_claimed_enrollment_payload(doc, "u_agent", "2026-12-05T09:55:00Z")
-    assert "id" not in claimed
-    assert "updateTime" not in claimed
-    assert "name" not in claimed
-    assert claimed["status"] == "claimed"
-    assert claimed["claimedByUid"] == "u_agent"
-
-
-def test_ipc_integration_config_updates_agent_cfg_and_reload_event(tmp_path: Path):
-    import threading
-    from argus_agent.core.config import AgentConfig, load_agent_config
-    from argus_agent.ipc.server import build_default_ipc_router
-
-    reload_evt = threading.Event()
-    cfg = AgentConfig(data_dir=tmp_path)
-    router = build_default_ipc_router(cfg, "secret-token-value-1234", reload_event=reload_evt)
-
-    resp = json.loads(
-        router.handle_raw(
-            json.dumps(
-                {
-                    "operation": "configure_integration",
-                    "auth_token": "secret-token-value-1234",
-                    "params": {
-                        "integrationId": "int_1",
-                        "connector": "http",
-                        "target": "https://service.local/health",
-                    },
-                }
-            )
-        )
-    )
-    assert resp["ok"] is True
-    assert reload_evt.is_set()
-    reloaded_cfg = load_agent_config(tmp_path)
-    assert len(reloaded_cfg.http_endpoints) == 1
-    assert reloaded_cfg.http_endpoints[0].url == "https://service.local/health"
-
-    reload_evt.clear()
-    restart_resp = json.loads(
-        router.handle_raw(
-            json.dumps(
-                {
-                    "operation": "request_safe_service_restart",
-                    "auth_token": "secret-token-value-1234",
-                    "params": {"mode": "reload"},
-                }
-            )
-        )
-    )
-    assert restart_resp["ok"] is True
-    assert restart_resp["data"]["reloaded"] is True
-    assert reload_evt.is_set()
-
-
-def test_docker_connector_does_not_fabricate_mock_containers_when_unreachable():
-    import asyncio
-    from argus_agent.connectors.docker_connector import DockerConnector
-
-    dc = DockerConnector()
-    res = asyncio.run(dc.test_connection({"endpoint": "/tmp/nonexistent-argus-docker.sock"}))
-    assert res["ok"] is False
-    col = asyncio.run(dc.collect({"endpoint": "/tmp/nonexistent-argus-docker.sock", "mockContainers": [{"id": "fake"}]}))
-    assert col["containers"] == []
-
-
 def test_pyproject_entrypoint_and_firebase_env_validator(tmp_path: Path):
     from scripts.validate_firebase_env import validate_app_env, validate_built_dist
 
-    pyproj = (REPO_ROOT / "host_agent" / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'argus-agent = "argus_agent.cli:cli_main"' in pyproj
+    cargo_toml = (REPO_ROOT / "agent" / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'name = "argus-agent"' in cargo_toml
     assert (REPO_ROOT / "connection-center" / ".env.example").is_file()
 
     app = tmp_path / "cc"
@@ -201,9 +120,10 @@ def test_pyproject_entrypoint_and_firebase_env_validator(tmp_path: Path):
     assert len(errs) == 2
 
 
-def test_firestore_rules_allow_atomic_enrollment_agent_binding():
+def test_firestore_rules_lock_down_client_writes_and_scope_staff():
     rules = (REPO_ROOT / "firebase" / "firestore.rules").read_text(encoding="utf-8")
-    assert "getAfter(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId))" in rules
+    assert "function canReadAgent(orgId, agentId)" in rules
+    assert "allow create, update, delete: if false;" in rules
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows PowerShell 5.1")

@@ -1,21 +1,8 @@
-<#
-.SYNOPSIS
-  Uninstalls the Argus Sentinel Host Agent Windows service and files.
-#>
-[CmdletBinding()]
-param(
-  [string]$InstallDir = "$env:ProgramFiles\ArgusSentinel"
-)
-
 $ErrorActionPreference = "Stop"
-
-if (Get-Service -Name "ArgusHostAgent" -ErrorAction SilentlyContinue) {
-  Stop-Service -Name "ArgusHostAgent" -Force -ErrorAction SilentlyContinue
-  sc.exe delete ArgusHostAgent | Out-Null
-}
-
-if (Test-Path $InstallDir) {
-  Remove-Item -Recurse -Force $InstallDir
-}
-
-Write-Host "Argus Sentinel Host Agent uninstalled."
+sc.exe stop ArgusHostAgent | Out-Null
+Start-Sleep -Seconds 2
+sc.exe delete ArgusHostAgent | Out-Null
+$helper = "C:\Program Files\Argus Sentinel\argus-helper.exe"
+if (Test-Path $helper) { & $helper revoke-all | Out-Null }
+Remove-Item "C:\Program Files\Argus Sentinel\argus-agent.exe" -Force -ErrorAction SilentlyContinue
+Write-Output "ArgusHostAgent uninstalled. Logs/queue in C:\ProgramData\ArgusSentinel preserved unless removed."

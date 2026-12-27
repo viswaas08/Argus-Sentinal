@@ -50,7 +50,10 @@ pub fn ensure_log_dir_initialized() -> Result<PathBuf, String> {
     let dir = default_log_dir();
     if let Ok(meta) = fs::symlink_metadata(&dir) {
         if meta.file_type().is_symlink() {
-            return Err(format!("Refusing symlinked log directory: {}", dir.display()));
+            return Err(format!(
+                "Refusing symlinked log directory: {}",
+                dir.display()
+            ));
         }
     }
     fs::create_dir_all(&dir).map_err(|e| {
@@ -116,7 +119,15 @@ pub fn iso_now() -> String {
 
 pub fn redact_text(input: &str) -> String {
     let mut out = input.to_string();
-    for key in ["SNT1.", "Bearer ", "auth_token", "refreshToken", "idToken", "password", "apiKey"] {
+    for key in [
+        "SNT1.",
+        "Bearer ",
+        "auth_token",
+        "refreshToken",
+        "idToken",
+        "password",
+        "apiKey",
+    ] {
         if out.contains(key) {
             out = out.replace(key, "[REDACTED_KEY]");
         }
@@ -141,7 +152,11 @@ pub fn write_event(
     let dir = match ensure_log_dir_initialized() {
         Ok(d) => d,
         Err(err) => {
-            eprintln!("[argus-log-fallback] corr={} {}", correlation_id, redact_text(&err));
+            eprintln!(
+                "[argus-log-fallback] corr={} {}",
+                correlation_id,
+                redact_text(&err)
+            );
             return;
         }
     };
@@ -179,7 +194,11 @@ pub fn write_event(
         return;
     }
     let line = format!("{}\n", entry);
-    match OpenOptions::new().create(true).append(true).open(&target_path) {
+    match OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&target_path)
+    {
         Ok(mut f) => {
             if let Err(e) = f.write_all(line.as_bytes()) {
                 eprintln!(
@@ -266,7 +285,10 @@ pub fn export_redacted_bundle() -> Result<String, String> {
     let dir = default_log_dir();
     let export_dir = dir.join("exports");
     fs::create_dir_all(&export_dir).map_err(|e| e.to_string())?;
-    let out_path = export_dir.join(format!("argus-diagnostics-{}.log", iso_now().replace(':', "-")));
+    let out_path = export_dir.join(format!(
+        "argus-diagnostics-{}.log",
+        iso_now().replace(':', "-")
+    ));
     let mut combined = String::new();
     for fname in [
         "connection-center.log",

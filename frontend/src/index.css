@@ -3,12 +3,14 @@
 :root {
   --argus-bg: #F5F7FA;
   --argus-surface: #FFFFFF;
-  --argus-text-primary: #182230;
-  --argus-text-secondary: #667085;
-  --argus-border: #E4E7EC;
-  --argus-navy: #344B67;
-  --argus-blue: #54799F;
-  --argus-success: #27845A;
+  --argus-text-primary: #263238;
+  --argus-text-secondary: #717171;
+  --argus-border: #E5E7EB;
+  --argus-navy: #263238;
+  --argus-blue: #4CAF4F;
+  --argus-green: #4CAF4F;
+  --argus-green-tint: #E8F5E9;
+  --argus-success: #2E7D32;
   --argus-warning: #B7791F;
   --argus-critical: #C44747;
 }

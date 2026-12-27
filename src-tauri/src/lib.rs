@@ -129,7 +129,10 @@ fn detect_system() -> SystemInfo {
         "detect_system",
         "sys-detect",
         "ok",
-        &format!("Detected OS={} arch={} webview2={}", os, arch, webview2_available),
+        &format!(
+            "Detected OS={} arch={} webview2={}",
+            os, arch, webview2_available
+        ),
         None,
     );
 
@@ -156,7 +159,11 @@ fn get_installed_agent_version(binary_path: &str) -> String {
     }
 }
 
-fn validate_installer_result_json(raw: &str, corr_id: &str, log_file: &str) -> Result<serde_json::Value, String> {
+fn validate_installer_result_json(
+    raw: &str,
+    corr_id: &str,
+    log_file: &str,
+) -> Result<serde_json::Value, String> {
     let trimmed = raw.trim_start_matches('\u{feff}').trim();
     let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
         serde_json::json!({
@@ -239,7 +246,9 @@ fn classify_installer_failure(
     log_file: &str,
 ) -> String {
     if let Some(raw) = structured {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) {
+        if let Ok(val) =
+            serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}'))
+        {
             return classify_structured_failure(&val, corr_id, log_file);
         }
     }
@@ -272,6 +281,7 @@ fn classify_installer_failure(
     .to_string()
 }
 
+#[cfg(test)]
 fn retry_with_backoff<T, F>(
     max_attempts: usize,
     delay: std::time::Duration,
@@ -300,12 +310,15 @@ where
 fn check_host_service() -> ServiceStatus {
     #[cfg(target_os = "windows")]
     let status = {
-        let out = background_cmd("sc.exe").args(["query", "ArgusHostAgent"]).output();
+        let out = background_cmd("sc.exe")
+            .args(["query", "ArgusHostAgent"])
+            .output();
         match out {
             Ok(o) if o.status.success() => {
                 let text = String::from_utf8_lossy(&o.stdout);
                 let running = text.contains("RUNNING");
-                let version = get_installed_agent_version(r"C:\Program Files\ArgusSentinel\argus-agent.exe");
+                let version =
+                    get_installed_agent_version(r"C:\Program Files\ArgusSentinel\argus-agent.exe");
                 ServiceStatus {
                     installed: true,
                     running,
@@ -336,7 +349,8 @@ fn check_host_service() -> ServiceStatus {
             .output();
         let running = matches!(out, Ok(ref o) if o.status.success());
         ServiceStatus {
-            installed: running || std::path::Path::new("/etc/systemd/system/argus-agent.service").exists(),
+            installed: running
+                || std::path::Path::new("/etc/systemd/system/argus-agent.service").exists(),
             running,
             version: get_installed_agent_version("/opt/argus-agent/argus-agent"),
             ipc_endpoint: "/run/argus-agent/argus.sock".to_string(),
@@ -571,15 +585,20 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
 
         // Bounded transient-only retry with 30s deadline for PyInstaller cold-start & Named Pipe init
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let ipc_check = retry_transient_ipc(30, std::time::Duration::from_millis(1000), Some(deadline), |_attempt| {
-            invoke_host_ipc_inner(
-                IpcRequest {
-                    operation: "get_service_status".to_string(),
-                    params: serde_json::json!({}),
-                },
-                &corr_id,
-            )
-        });
+        let ipc_check = retry_transient_ipc(
+            30,
+            std::time::Duration::from_millis(1000),
+            Some(deadline),
+            |_attempt| {
+                invoke_host_ipc_inner(
+                    IpcRequest {
+                        operation: "get_service_status".to_string(),
+                        params: serde_json::json!({}),
+                    },
+                    &corr_id,
+                )
+            },
+        );
         if let Err((ipc_err, attempts)) = ipc_check {
             let live_svc = check_host_service();
             let action = match ipc_err.kind.as_str() {
@@ -594,7 +613,10 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
             let diag_log_field = if log_exists {
                 ipc_log_path.to_string_lossy().to_string()
             } else {
-                format!("{} (not yet created; use Diagnostics & Logs export if unavailable)", ipc_log_path.to_string_lossy())
+                format!(
+                    "{} (not yet created; use Diagnostics & Logs export if unavailable)",
+                    ipc_log_path.to_string_lossy()
+                )
             };
             return Err(serde_json::json!({
                 "correlationId": corr_id,
@@ -648,13 +670,21 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
                 &binary.to_string_lossy(),
             ])
             .status()
-            .map_err(|e| format!("Failed to launch elevated Linux installer via pkexec: {}", e))?;
+            .map_err(|e| {
+                format!(
+                    "Failed to launch elevated Linux installer via pkexec: {}",
+                    e
+                )
+            })?;
         if !status.success() {
             return Err("Elevated Linux service installation did not complete".to_string());
         }
         let svc = check_host_service();
         if !svc.installed || !svc.running {
-            return Err(format!("argus-agent.service did not reach active state: {}", svc.message));
+            return Err(format!(
+                "argus-agent.service did not reach active state: {}",
+                svc.message
+            ));
         }
         let ipc_check = retry_with_backoff(10, std::time::Duration::from_millis(500), |_| {
             invoke_host_ipc(IpcRequest {
@@ -663,7 +693,10 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
             })
         });
         if let Err(ipc_err) = ipc_check {
-            return Err(format!("Linux service is active but IPC remained unavailable: {}", ipc_err));
+            return Err(format!(
+                "Linux service is active but IPC remained unavailable: {}",
+                ipc_err
+            ));
         }
         Ok(svc)
     }
@@ -703,16 +736,28 @@ impl IpcClientError {
     }
 }
 
-fn classify_ipc_io_error(err: &std::io::Error, pipe_name: &str, ipc_operation: &str) -> IpcClientError {
+fn classify_ipc_io_error(
+    err: &std::io::Error,
+    pipe_name: &str,
+    ipc_operation: &str,
+) -> IpcClientError {
     let raw = err.raw_os_error();
     let (kind, symbol, transient) = match (raw, err.kind()) {
-        (Some(2), _) | (_, std::io::ErrorKind::NotFound) => ("pipe_not_found", "ERROR_FILE_NOT_FOUND", true),
-        (Some(5), _) | (_, std::io::ErrorKind::PermissionDenied) => ("access_denied", "ERROR_ACCESS_DENIED", false),
+        (Some(2), _) | (_, std::io::ErrorKind::NotFound) => {
+            ("pipe_not_found", "ERROR_FILE_NOT_FOUND", true)
+        }
+        (Some(5), _) | (_, std::io::ErrorKind::PermissionDenied) => {
+            ("access_denied", "ERROR_ACCESS_DENIED", false)
+        }
         (Some(231), _) => ("pipe_busy", "ERROR_PIPE_BUSY", true),
         (Some(233), _) => ("broken_pipe", "ERROR_PIPE_NOT_CONNECTED", true),
-        (Some(109), _) | (Some(232), _) | (_, std::io::ErrorKind::BrokenPipe) => ("broken_pipe", "ERROR_BROKEN_PIPE", true),
+        (Some(109), _) | (Some(232), _) | (_, std::io::ErrorKind::BrokenPipe) => {
+            ("broken_pipe", "ERROR_BROKEN_PIPE", true)
+        }
         (_, std::io::ErrorKind::UnexpectedEof) => ("server_disconnected", "UNEXPECTED_EOF", true),
-        (_, std::io::ErrorKind::TimedOut) | (_, std::io::ErrorKind::WouldBlock) => ("timeout", "IO_TIMEOUT", true),
+        (_, std::io::ErrorKind::TimedOut) | (_, std::io::ErrorKind::WouldBlock) => {
+            ("timeout", "IO_TIMEOUT", true)
+        }
         _ => ("io_error", "IO_ERROR", false),
     };
     IpcClientError {
@@ -726,7 +771,11 @@ fn classify_ipc_io_error(err: &std::io::Error, pipe_name: &str, ipc_operation: &
     }
 }
 
-fn write_ipc_frame<W: Write>(writer: &mut W, payload: &str, pipe_name: &str) -> Result<(), IpcClientError> {
+fn write_ipc_frame<W: Write>(
+    writer: &mut W,
+    payload: &str,
+    pipe_name: &str,
+) -> Result<(), IpcClientError> {
     let bytes = payload.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_IPC_FRAME_BYTES {
         return Err(IpcClientError {
@@ -735,7 +784,11 @@ fn write_ipc_frame<W: Write>(writer: &mut W, payload: &str, pipe_name: &str) -> 
             ipc_operation: "write".to_string(),
             os_error_code: None,
             error_symbol: "FRAME_SIZE_OUT_OF_BOUNDS".to_string(),
-            message: format!("IPC request size {} exceeds limit {}", bytes.len(), MAX_IPC_FRAME_BYTES),
+            message: format!(
+                "IPC request size {} exceeds limit {}",
+                bytes.len(),
+                MAX_IPC_FRAME_BYTES
+            ),
             transient: false,
         });
     }
@@ -810,7 +863,10 @@ fn validate_ipc_response_json(
         });
     }
 
-    let resp_req_id = parsed.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
+    let resp_req_id = parsed
+        .get("requestId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     if resp_req_id != expected_request_id {
         return Err(IpcClientError {
             kind: "request_id_mismatch".to_string(),
@@ -818,7 +874,10 @@ fn validate_ipc_response_json(
             ipc_operation: "validate".to_string(),
             os_error_code: None,
             error_symbol: "REQUEST_ID_MISMATCH".to_string(),
-            message: format!("IPC requestId mismatch: expected '{}', got '{}'", expected_request_id, resp_req_id),
+            message: format!(
+                "IPC requestId mismatch: expected '{}', got '{}'",
+                expected_request_id, resp_req_id
+            ),
             transient: false,
         });
     }
@@ -857,7 +916,9 @@ where
         match op(attempts) {
             Ok(v) => return Ok(v),
             Err(err) => {
-                let expired = deadline.map(|d| std::time::Instant::now() >= d).unwrap_or(false);
+                let expired = deadline
+                    .map(|d| std::time::Instant::now() >= d)
+                    .unwrap_or(false);
                 if !err.transient || attempts >= limit || expired {
                     return Err((err, attempts));
                 }
@@ -869,7 +930,10 @@ where
     }
 }
 
-fn invoke_host_ipc_inner(req: IpcRequest, corr_id: &str) -> Result<serde_json::Value, IpcClientError> {
+fn invoke_host_ipc_inner(
+    req: IpcRequest,
+    corr_id: &str,
+) -> Result<serde_json::Value, IpcClientError> {
     #[cfg(target_os = "windows")]
     let endpoint = r"\\.\pipe\argus-sentinel-agent";
     #[cfg(not(target_os = "windows"))]
@@ -1131,7 +1195,9 @@ mod tests {
             if self.pos >= self.data.len() {
                 return Ok(0);
             }
-            let n = (self.data.len() - self.pos).min(self.max_chunk).min(buf.len());
+            let n = (self.data.len() - self.pos)
+                .min(self.max_chunk)
+                .min(buf.len());
             buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
             self.pos += n;
             Ok(n)
@@ -1143,7 +1209,11 @@ mod tests {
         let payload = r#"{"protocolVersion":"1.0","requestId":"r1","ok":true,"operation":"get_service_status"}"#;
         let mut framed = Vec::new();
         write_ipc_frame(&mut framed, payload, "test-pipe").unwrap();
-        let mut reader = ChunkedPipe { data: framed, pos: 0, max_chunk: 3 };
+        let mut reader = ChunkedPipe {
+            data: framed,
+            pos: 0,
+            max_chunk: 3,
+        };
         let decoded = read_ipc_frame(&mut reader, "test-pipe").unwrap();
         assert_eq!(decoded, payload);
 
@@ -1166,17 +1236,22 @@ mod tests {
         assert!(!c5.transient);
 
         let mut perm_attempts = 0usize;
-        let perm_res = retry_transient_ipc::<(), _>(5, std::time::Duration::from_millis(0), None, |a| {
-            perm_attempts = a;
-            Err(c5.clone())
-        });
+        let perm_res =
+            retry_transient_ipc::<(), _>(5, std::time::Duration::from_millis(0), None, |a| {
+                perm_attempts = a;
+                Err(c5.clone())
+            });
         assert!(perm_res.is_err());
         assert_eq!(perm_attempts, 1);
 
         let mut trans_attempts = 0usize;
         let trans_res = retry_transient_ipc(5, std::time::Duration::from_millis(0), None, |a| {
             trans_attempts = a;
-            if a < 3 { Err(c233.clone()) } else { Ok("ok") }
+            if a < 3 {
+                Err(c233.clone())
+            } else {
+                Ok("ok")
+            }
         });
         assert_eq!(trans_res.unwrap(), "ok");
         assert_eq!(trans_attempts, 3);

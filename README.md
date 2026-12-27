@@ -3,7 +3,7 @@
 **Live Deployment:** https://argus-sentinal.web.app  
 **GitHub Repository:** https://github.com/viswaas08/Argus-Sentinal
 
-Argus Sentinel is a multi-tenant infrastructure intelligence, observability, and human-approved recovery control plane. It combines a Firebase-hosted React + TypeScript web console (`frontend/`), Cloud Firestore security rules (`firebase/`), a server-side AdaptationLabs AI proxy (`cloudflare-ai-worker/` and `render-ai-proxy/`), an on-system Python host agent (`host_agent/`), an AsyncIO AI runtime (`argus_runtime/`), a Tauri desktop Connection Center (`connection-center/` + `src-tauri/`), and cross-platform Windows/Linux installers (`installers/`).
+Argus Sentinel is a multi-tenant infrastructure intelligence, observability, and human-approved recovery control plane. It combines a Firebase-hosted React + TypeScript web console (`frontend/`), Cloud Firestore security rules (`firebase/`), a continuous Node.js/Express backend (`backend/`), a Rust Windows host agent (`agent/`), an elevated UAC helper (`helper/`), a shared named-pipe protocol (`shared/`), and a Tauri desktop Connection Center (`connection-center/` + `src-tauri/`).
 
 ---
 
@@ -28,11 +28,13 @@ flowchart LR
 | `frontend/` | React 19 + Vite 6 + TypeScript + Tailwind CSS v4 web console deployed to Firebase Hosting (`argus-sentinal.web.app`). |
 | `firebase/` | `firestore.rules`, `firestore.indexes.json`, and `firebase.json` enforcing tenant isolation, role permissions, and append-only `audit_logs`. |
 | `cloudflare-ai-worker/` | Edge proxy (`src/index.js`, `wrangler.toml`) keeping AdaptationLabs API secrets server-side. |
-| `render-ai-proxy/` | Node.js/Express AI proxy gateway (`server.js`) alternative for server-side AdaptationLabs routing. |
-| `host_agent/` | Python `argus_agent` package (`cli.py`, collectors, DPAPI/Linux credential storage, SQLite offline buffer, recovery executor). |
+| `backend/` | Continuous Node.js/Express + Firebase Admin `/api/v1` API, enrollment, offline check, alert dispatcher, and AI explain endpoint. |
+| `agent/` | Rust Windows Service (`ArgusHostAgent`) with DPAPI token storage, SQLite queue, named-pipe server, and safe restart executor. |
+| `helper/` | Elevated UAC Rust binary (`argus-helper`) that grants/revokes per-service rights and validates service dependencies. |
+| `shared/` | Shared Rust protocol types, 4-byte big-endian named-pipe framing (64 KB max), and critical Windows service denylist. |
 | `argus_runtime/` | Python AsyncIO orchestrator (`orchestrator.py`, `api_gateway.py`, `service_runner.py`, `ai/`, `policy/`, `finops/`). |
 | `connection-center/` & `src-tauri/` | Desktop Connection Center app (React + Tauri/Rust) for enrolling hosts and managing agent connections. |
-| `installers/` | Windows (`install-argus.ps1`, `install-runtime.ps1`, `ArgusAgentSetup.iss`) and Linux (`install-argus.sh`, `install-runtime.sh`, `argus-agent.service`) installers. |
+| `installers/` | Windows (`install-argus.ps1`, `install-runtime.ps1`) and Linux (`install-argus.sh`, `install-runtime.sh`, `argus-agent.service`) installers. |
 | `tests/` | Python unit, integration, and security boundary tests (`pytest`). |
 
 ---
@@ -58,6 +60,16 @@ flowchart LR
 ---
 
 ## On-System AI Agent & Runtime Installation
+
+### Local Windows Build (NSIS Installer)
+
+Prerequisites: Rust stable toolchain (`1.80+`, `x86_64-pc-windows-msvc`), Node.js `22+`, WebView2 Runtime, and NSIS (bundled by Tauri CLI).
+
+```powershell
+cargo build --release -p argus-agent -p argus-helper; Copy-Item target\release\argus-agent.exe, target\release\argus-helper.exe src-tauri\resources\ -Force; npx --yes @tauri-apps/cli@^2 build --bundles nsis
+```
+
+The per-machine NSIS installer is written to `target\release\bundle\nsis\`.
 
 ### Windows (PowerShell 5.1+ / 7+ as Administrator)
 ```powershell

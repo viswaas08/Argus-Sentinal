@@ -1,0 +1,382 @@
+mod dpapi;
+mod executor;
+mod intelligence;
+mod monitors;
+mod pipe;
+mod queue;
+mod storage;
+mod sync;
+
+use argus_shared::{RemoteCommand, TelemetryReading};
+use executor::{execute_restart_command, WindowsScController};
+use intelligence::{default_capabilities, evaluate_local_intelligence};
+use monitors::{check_tcp_endpoint, collect_hardware_and_processes, query_watched_services};
+use queue::AgentStore;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use storage::LocalDatabase;
+use sync::{backoff_with_jitter, SyncScheduleConfig};
+
+#[cfg(target_os = "windows")]
+use windows_service::{
+    define_windows_service,
+    service::{
+        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+        ServiceType,
+    },
+    service_control_handler::{self, ServiceControlHandlerResult},
+    service_dispatcher,
+};
+
+const SERVICE_NAME: &str = "ArgusHostAgent";
+
+fn default_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        PathBuf::from(r"C:\ProgramData\ArgusSentinel")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from("/var/lib/argus-sentinel")
+    }
+}
+
+fn load_or_create_ipc_token(data_dir: &Path) -> String {
+    let token_path = data_dir.join("ipc_token");
+    if let Ok(existing) = std::fs::read_to_string(&token_path) {
+        let trimmed = existing.trim().to_string();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    let _ = std::fs::create_dir_all(data_dir);
+    let generated = format!(
+        "argus-ipc-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let _ = std::fs::write(&token_path, &generated);
+    generated
+}
+
+fn load_protected_backend_token(data_dir: &Path) -> Option<String> {
+    let cred_path = data_dir.join("credentials.dpapi");
+    let raw = std::fs::read(&cred_path).ok()?;
+    let plain = dpapi::unprotect_bytes(&raw).ok()?;
+    String::from_utf8(plain).ok()
+}
+
+#[allow(dead_code)]
+fn save_protected_backend_token(data_dir: &Path, token: &str) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(data_dir);
+    let cipher = dpapi::protect_bytes(token.as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::write(data_dir.join("credentials.dpapi"), cipher).map_err(|e| e.to_string())
+}
+
+fn epoch_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
+    let data_dir = default_data_dir();
+    let ipc_token = load_or_create_ipc_token(&data_dir);
+    let backend_url = std::env::var("ARGUS_BACKEND_URL").unwrap_or_default();
+    let agent_id = std::env::var("ARGUS_AGENT_ID").unwrap_or_else(|_| "unclaimed".to_string());
+    let sync_cfg = SyncScheduleConfig::default();
+
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok();
+
+    #[cfg(target_os = "windows")]
+    {
+        let pipe_token = ipc_token.clone();
+        tokio::spawn(async move {
+            if let Err(e) = pipe::run_named_pipe_server(pipe_token).await {
+                tracing::error!("named pipe server exited: {e}");
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = ipc_token;
+
+    let mut sample_tick =
+        tokio::time::interval(Duration::from_secs(sync_cfg.sampling_interval_secs));
+    let mut heartbeat_tick =
+        tokio::time::interval(Duration::from_secs(sync_cfg.heartbeat_interval_secs));
+    let mut summary_tick =
+        tokio::time::interval(Duration::from_secs(sync_cfg.telemetry_sync_interval_secs));
+    let mut prev_mem: Option<f64> = None;
+    let mut sync_failures: u32 = 0;
+
+    if let Ok(local_db) = LocalDatabase::open(&data_dir.join("argus_local.db"), 2000, 5000) {
+        let _ = local_db.append_log(
+            "INFO",
+            "agent-core",
+            &format!(
+                "Started ArgusHostAgent schema={} capabilities={}",
+                local_db.schema_version().unwrap_or(0),
+                default_capabilities().len()
+            ),
+        );
+    }
+
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    tracing::info!("ArgusHostAgent stopping cleanly");
+                    break;
+                }
+            }
+            _ = sample_tick.tick() => {
+                let (hw, procs) = collect_hardware_and_processes(15);
+                let svcs = query_watched_services(&[]);
+                let now = epoch_secs();
+                let sample_id = format!("smp-{now}");
+                let reading = TelemetryReading {
+                    id: sample_id.clone(),
+                    at: format!("{now}"),
+                    cpu: hw.cpu_percent,
+                    memory: hw.memory_percent,
+                    disks: hw.disks.clone(),
+                    services: vec![],
+                };
+                if let Ok(store) = AgentStore::open(&data_dir.join("queue.db"), 500) {
+                    let _ = store.enqueue_metric(&reading);
+                }
+                if let Ok(local_db) = LocalDatabase::open(&data_dir.join("argus_local.db"), 2000, 5000) {
+                    let payload = serde_json::json!({ "hw": hw, "processes": procs }).to_string();
+                    let _ = local_db.record_telemetry_sample(&sample_id, hw.cpu_percent, hw.memory_percent, &payload, now);
+
+                    let app_checks = if let Ok(addr) = std::env::var("ARGUS_LOCAL_TCP_PROBE") {
+                        vec![check_tcp_endpoint("local-tcp", &addr, Duration::from_secs(2))]
+                    } else {
+                        Vec::new()
+                    };
+                    let assessment = evaluate_local_intelligence(&agent_id, &hw, &svcs, &app_checks, prev_mem, now);
+                    for inc in &assessment.detected_incidents {
+                        if local_db.upsert_incident(inc).unwrap_or(false) {
+                            let ev_id = format!("inc-{}-{}", inc.fingerprint, now);
+                            let _ = local_db.enqueue_sync(&ev_id, "incident", "immediate", &serde_json::to_string(inc).unwrap_or_default());
+                        }
+                    }
+                    for fp in &assessment.resolved_fingerprints {
+                        let _ = local_db.resolve_incident(fp, now);
+                    }
+                }
+                prev_mem = Some(hw.memory_percent);
+            }
+            _ = summary_tick.tick() => {
+                if backend_url.is_empty() {
+                    continue;
+                }
+                let Some(token) = load_protected_backend_token(&data_dir) else { continue };
+                let Some(client) = http_client.as_ref() else { continue };
+                let (hw, procs) = collect_hardware_and_processes(15);
+                let _ = client
+                    .post(format!("{backend_url}/api/v1/agent/telemetry-summary"))
+                    .bearer_auth(&token)
+                    .json(&serde_json::json!({
+                        "avgCpu": hw.cpu_percent,
+                        "avgMemory": hw.memory_percent,
+                        "disks": hw.disks,
+                        "topProcesses": procs,
+                    }))
+                    .send()
+                    .await;
+            }
+            _ = heartbeat_tick.tick() => {
+                if backend_url.is_empty() {
+                    continue;
+                }
+                let Some(token) = load_protected_backend_token(&data_dir) else {
+                    continue;
+                };
+                let Some(client) = http_client.as_ref() else {
+                    continue;
+                };
+
+                let _ = client
+                    .post(format!("{backend_url}/api/v1/agent/heartbeat"))
+                    .bearer_auth(&token)
+                    .json(&serde_json::json!({ "agentVersion": env!("CARGO_PKG_VERSION") }))
+                    .send()
+                    .await;
+
+                if let Ok(local_db) = LocalDatabase::open(&data_dir.join("argus_local.db"), 2000, 5000) {
+                    if let Ok(items) = local_db.peek_sync_batch(20) {
+                        if !items.is_empty() {
+                            let seqs: Vec<i64> = items.iter().map(|i| i.seq).collect();
+                            if let Ok(resp) = client
+                                .post(format!("{backend_url}/api/v1/agent/incidents"))
+                                .bearer_auth(&token)
+                                .json(&serde_json::json!({ "events": items }))
+                                .send()
+                                .await
+                            {
+                                if resp.status().is_success() {
+                                    sync_failures = 0;
+                                    let _ = local_db.ack_sync_seqs(&seqs);
+                                } else {
+                                    sync_failures = sync_failures.saturating_add(1);
+                                    let _ = local_db.append_log(
+                                        "WARN",
+                                        "sync-engine",
+                                        &format!("Incident sync HTTP {}, backoff {:?}", resp.status(), backoff_with_jitter(sync_failures, 2, 120)),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Ok(store) = AgentStore::open(&data_dir.join("queue.db"), 500) {
+                    if let Ok(batch) = store.peek_batch(20) {
+                        if !batch.is_empty() {
+                            let seqs: Vec<i64> = batch.iter().map(|(s, _)| *s).collect();
+                            let readings: Vec<TelemetryReading> = batch.into_iter().map(|(_, r)| r).collect();
+                            if let Ok(resp) = client
+                                .post(format!("{backend_url}/api/v1/agent/telemetry"))
+                                .bearer_auth(&token)
+                                .json(&serde_json::json!({ "readings": readings }))
+                                .send()
+                                .await
+                            {
+                                if resp.status().is_success() {
+                                    let _ = store.delete_seqs(&seqs);
+                                }
+                            }
+                        }
+                    }
+
+                    if let Ok(resp) = client
+                        .get(format!("{backend_url}/api/v1/agent/commands"))
+                        .bearer_auth(&token)
+                        .send()
+                        .await
+                    {
+                        if let Ok(body) = resp.json::<serde_json::Value>().await {
+                            if let Some(cmds) = body.get("commands").and_then(|v| v.as_array()) {
+                                let ctrl = WindowsScController;
+                                let approved = BTreeSet::new();
+                                for raw in cmds {
+                                    if let Ok(cmd) = serde_json::from_value::<RemoteCommand>(raw.clone()) {
+                                        let _ = execute_restart_command(
+                                            &store,
+                                            &ctrl,
+                                            &cmd,
+                                            &agent_id,
+                                            &approved,
+                                            "9999-12-31T23:59:59Z",
+                                            Duration::from_millis(250),
+                                            Duration::from_secs(30),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+define_windows_service!(ffi_service_main, windows_service_main);
+
+#[cfg(target_os = "windows")]
+fn windows_service_main(_arguments: Vec<std::ffi::OsString>) {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let event_handler = move |control_event| -> ServiceControlHandlerResult {
+        match control_event {
+            ServiceControl::Stop | ServiceControl::Shutdown => {
+                let _ = tx.send(true);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+            _ => ServiceControlHandlerResult::NotImplemented,
+        }
+    };
+
+    if let Ok(status_handle) = service_control_handler::register(SERVICE_NAME, event_handler) {
+        let _ = status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::Running,
+            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::from_secs(10),
+            process_id: None,
+        });
+
+        if let Ok(rt) = tokio::runtime::Runtime::new() {
+            rt.block_on(run_agent_runtime(rx));
+        }
+
+        let _ = status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::Stopped,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::ZERO,
+            process_id: None,
+        });
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("argus-agent {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    if args.iter().any(|a| a == "--health") {
+        let data_dir = default_data_dir();
+        let queue_len = AgentStore::open(&data_dir.join("queue.db"), 500)
+            .and_then(|s| s.queue_len())
+            .unwrap_or(0);
+        let (hw, procs) = collect_hardware_and_processes(5);
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "serviceName": SERVICE_NAME,
+                "version": env!("CARGO_PKG_VERSION"),
+                "queueSize": queue_len,
+                "cpuPercent": hw.cpu_percent,
+                "memoryPercent": hw.memory_percent,
+                "uptimeSecs": hw.uptime_secs,
+                "topProcesses": procs.len(),
+                "dataDir": data_dir,
+            })
+        );
+        return;
+    }
+
+    if args.iter().any(|a| a == "--service-run") {
+        tracing_subscriber::fmt::init();
+        #[cfg(target_os = "windows")]
+        if service_dispatcher::start(SERVICE_NAME, ffi_service_main).is_ok() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Runtime::new() {
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            rt.block_on(run_agent_runtime(rx));
+        }
+        return;
+    }
+
+    eprintln!("Usage: argus-agent [--version | --health | --service-run]");
+    std::process::exit(2);
+}

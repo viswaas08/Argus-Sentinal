@@ -44,6 +44,14 @@ service cloud.firestore {
       );
     }
 
+    function canReadAgent(orgId, agentId) {
+      return isMember(orgId) && (
+        memberRole(orgId) != 'staff' ||
+        (memberDoc(orgId).data.assignedAgentIds is list &&
+         agentId in memberDoc(orgId).data.assignedAgentIds)
+      );
+    }
+
     function isBoundAgent(orgId, agentId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/organizations/$(orgId)/agents/$(agentId)) &&
@@ -140,63 +148,18 @@ service cloud.firestore {
       }
 
       match /agents/{agentId} {
-        allow read: if isMember(orgId) || isBoundAgent(orgId, agentId) || isPlatformAdmin();
-        allow create: if isOrgAdminOrOwner(orgId) &&
-          request.resource.data.orgId == orgId &&
-          request.resource.data.status == 'pending';
-        allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin() ||
-          // Bound agent can ONLY update heartbeat & telemetry metadata fields, never orgId, boundUid, or status
-          (isBoundAgent(orgId, agentId) &&
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-             'lastHeartbeat', 'hostname', 'os', 'osVersion', 'agentVersion', 'uptimeSeconds'
-           ]) &&
-           request.resource.data.orgId == resource.data.orgId &&
-           request.resource.data.boundUid == resource.data.boundUid &&
-           request.resource.data.status == resource.data.status) ||
-          // Atomic self-binding during single-use enrollment claim
-          (isSignedIn() &&
-           resource.data.status == 'pending' &&
-           resource.data.boundUid == null &&
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-             'boundUid', 'status', 'enrolledAt', 'enrollmentId'
-           ]) &&
-           request.resource.data.boundUid == request.auth.uid &&
-           request.resource.data.status == 'active' &&
-           request.resource.data.orgId == resource.data.orgId &&
-           request.resource.data.agentId == resource.data.agentId &&
-           exists(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)) &&
-           getAfter(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)).data.claimedByUid == request.auth.uid &&
-           getAfter(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)).data.status == 'claimed' &&
-           getAfter(/databases/$(database)/documents/organizations/$(orgId)/enrollments/$(request.resource.data.enrollmentId)).data.agentId == agentId);
-        allow delete: if false;
+        allow read: if canReadAgent(orgId, agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
       }
 
       match /enrollments/{enrollmentId} {
-        allow read: if isOrgAdminOrOwner(orgId) || isPlatformAdmin() ||
-          (isSignedIn() && resource.data.status == 'pending');
-        allow create: if isOrgAdminOrOwner(orgId) &&
-          request.resource.data.orgId == orgId &&
-          request.resource.data.status == 'pending';
-        allow update: if isOrgAdminOrOwner(orgId) || isPlatformAdmin() ||
-          (isSignedIn() &&
-           resource.data.status == 'pending' &&
-           resource.data.expiresAt > request.time &&
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-             'status', 'claimedByUid', 'claimedAt'
-           ]) &&
-           request.resource.data.status == 'claimed' &&
-           request.resource.data.claimedByUid == request.auth.uid &&
-           request.resource.data.tokenHash == resource.data.tokenHash &&
-           request.resource.data.orgId == resource.data.orgId &&
-           request.resource.data.agentId == resource.data.agentId);
-        allow delete: if false;
+        allow read: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow create, update, delete: if false;
       }
 
       match /metrics/{metricId} {
-        allow read: if isMember(orgId) || isPlatformAdmin();
-        allow create: if isBoundAgent(orgId, request.resource.data.agentId) &&
-          request.resource.data.orgId == orgId;
-        allow update, delete: if false;
+        allow read: if canReadAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
       }
 
       match /metric_summaries/{summaryId} {
@@ -223,10 +186,8 @@ service cloud.firestore {
       }
 
       match /incidents/{incidentId} {
-        allow read: if isMember(orgId) || isPlatformAdmin();
-        allow create: if isMember(orgId) || isPlatformAdmin();
-        allow update: if isMember(orgId) || isPlatformAdmin();
-        allow delete: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow read: if canReadAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
       }
 
       match /predictions/{predictionId} {
@@ -252,21 +213,8 @@ service cloud.firestore {
       }
 
       match /remote_commands/{commandId} {
-        allow read: if isMember(orgId) ||
-          isBoundAgent(orgId, resource.data.agentId) ||
-          isPlatformAdmin();
-        // Command creation is owned by the trusted transactional backend (/api/recovery/decide) via Admin SDK
-        allow create: if false;
-        allow update: if (isBoundAgent(orgId, resource.data.agentId) &&
-           resource.data.status in ['approved', 'executing'] &&
-           request.resource.data.status in ['executing', 'completed', 'failed', 'expired'] &&
-           request.resource.data.orgId == resource.data.orgId &&
-           request.resource.data.agentId == resource.data.agentId &&
-           request.resource.data.action == resource.data.action &&
-           request.resource.data.target == resource.data.target &&
-           request.resource.data.approvedByUid == resource.data.approvedByUid) ||
-          isPlatformAdmin();
-        allow delete: if false;
+        allow read: if canReadAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
       }
 
       match /verification_results/{resultId} {
@@ -289,10 +237,42 @@ service cloud.firestore {
 
       match /audit_logs/{logId} {
         allow read: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
-        allow create: if isSignedIn() && (isMember(orgId) || isPlatformAdmin()) &&
-          request.resource.data.orgId == orgId &&
-          request.resource.data.actorUid == request.auth.uid;
-        allow update, delete: if false;
+        allow create, update, delete: if false;
+      }
+
+      match /machineInventory/{agentId} {
+        allow read: if canReadAgent(orgId, agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
+      }
+
+      match /telemetrySummaries/{summaryId} {
+        allow read: if canReadAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
+      }
+
+      match /diagnosticReports/{reportId} {
+        allow read: if canReadAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
+      }
+
+      match /monitoringProfiles/{profileId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create, update, delete: if false;
+      }
+
+      match /incidentEvents/{eventId} {
+        allow read: if canReadAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
+      }
+
+      match /recoveryExecutions/{execId} {
+        allow read: if canReadAgent(orgId, resource.data.agentId) || isPlatformAdmin();
+        allow create, update, delete: if false;
+      }
+
+      match /ai_analyses/{analysisId} {
+        allow read: if isMember(orgId) || isPlatformAdmin();
+        allow create, update, delete: if false;
       }
 
       // Connection Center Integration Collections
@@ -558,10 +538,7 @@ service cloud.firestore {
 
       match /verificationResults/{verificationId} {
         allow read: if isMember(orgId) || isPlatformAdmin();
-        allow create: if (isMember(orgId) || isPlatformAdmin()) &&
-          request.resource.data.orgId == orgId;
-        allow update: if false;
-        allow delete: if isOrgAdminOrOwner(orgId) || isPlatformAdmin();
+        allow create, update, delete: if false;
       }
 
       // Firestore Sync Bridge for the 3 Simulator Websites
