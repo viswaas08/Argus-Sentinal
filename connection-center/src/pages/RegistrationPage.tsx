@@ -21,7 +21,7 @@ export function RegistrationPage({
 }) {
   const [enrollmentCode, setEnrollmentCode] = useState('');
   const [backendUrl, setBackendUrl] = useState(
-    (import.meta.env.VITE_ARGUS_BACKEND_URL || 'https://argus-sentinal-backend.onrender.com').trim()
+    (import.meta.env.VITE_ARGUS_BACKEND_URL || 'https://argus-adaption-ai-proxy.onrender.com').trim()
   );
   const [doneInfo, setDoneInfo] = useState<RegisteredMachineInfo | null>(null);
   const [error, setError] = useState<string | null>(null);

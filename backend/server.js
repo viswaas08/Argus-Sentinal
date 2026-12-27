@@ -1,11 +1,16 @@
-import { initializeApp, getApps } from 'firebase-admin/app';
+import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { createArgusApp } from './src/app.js';
 import { checkOfflineAgents, createAlertDispatcher } from './src/services/alertService.js';
 
 if (getApps().length === 0) {
-  initializeApp();
+  const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (rawSa && rawSa.trim().startsWith('{')) {
+    initializeApp({ credential: cert(JSON.parse(rawSa)) });
+  } else {
+    initializeApp();
+  }
 }
 
 const db = getFirestore();

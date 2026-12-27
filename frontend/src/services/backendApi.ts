@@ -4,7 +4,7 @@ import { getAiWorkerUrl } from './ai/workerAiClient';
 export function getBackendBaseUrl(): string {
   const envUrl = (import.meta.env.VITE_ARGUS_BACKEND_URL || '').trim().replace(/\/+$/, '');
   if (envUrl) return envUrl;
-  return getAiWorkerUrl();
+  return getAiWorkerUrl() || 'https://argus-adaption-ai-proxy.onrender.com';
 }
 
 async function apiRequest<T>(
