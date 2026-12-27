@@ -919,8 +919,18 @@ fn validate_ipc_response_json(
     }
 
     if parsed.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-        let err_text = parsed.get("error").and_then(|v| v.as_str()).unwrap_or("");
-        if err_text.to_lowercase().contains("unauthorized") {
+        let err_code = parsed
+            .pointer("/error/code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let err_text = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .or_else(|| parsed.pointer("/error/message").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        if err_code.eq_ignore_ascii_case("UNAUTHORIZED")
+            || err_text.to_lowercase().contains("unauthorized")
+        {
             return Err(IpcClientError {
                 kind: "auth_failed".to_string(),
                 pipe_name: pipe_name.to_string(),

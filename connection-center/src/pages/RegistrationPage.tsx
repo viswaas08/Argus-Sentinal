@@ -50,7 +50,14 @@ export function RegistrationPage({
         agentId?: string;
       };
       if (!claimRes.ok || data.claimed !== true || !data.orgId || !data.agentId) {
-        throw new Error(claimRes.error || 'Host Agent failed to claim enrollment code.');
+        const rawErr = (claimRes as unknown as { error?: unknown }).error;
+        const msg =
+          typeof rawErr === 'string'
+            ? rawErr
+            : rawErr && typeof rawErr === 'object'
+            ? `${(rawErr as { code?: string }).code || 'ERROR'}: ${(rawErr as { message?: string }).message || 'Claim rejected'}`
+            : 'Host Agent failed to claim enrollment code.';
+        throw new Error(msg);
       }
 
       const info: RegisteredMachineInfo = {
