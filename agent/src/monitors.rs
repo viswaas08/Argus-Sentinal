@@ -148,20 +148,8 @@ pub fn query_watched_services(names: &[String]) -> Vec<ServiceSnapshot> {
     names
         .iter()
         .map(|name| {
-            let out = std::process::Command::new("sc.exe")
-                .args(["query", name])
-                .output();
-            let state = match out {
-                Ok(o) => {
-                    let text = String::from_utf8_lossy(&o.stdout);
-                    if text.contains("RUNNING") {
-                        "running".to_string()
-                    } else if text.contains("STOPPED") {
-                        "stopped".to_string()
-                    } else {
-                        "unknown".to_string()
-                    }
-                }
+            let state = match crate::win_scm::query_service_state(name) {
+                Ok(s) => s.to_ascii_lowercase(),
                 Err(_) => "unknown".to_string(),
             };
             ServiceSnapshot {

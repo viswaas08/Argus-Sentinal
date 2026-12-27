@@ -66,59 +66,39 @@ pub struct WindowsScController;
 
 impl ServiceController for WindowsScController {
     fn query_state(&self, name: &str) -> Result<String, String> {
-        let out = std::process::Command::new("sc.exe")
-            .args(["query", name])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            if line.contains("STATE") {
-                if line.contains("RUNNING") {
-                    return Ok("RUNNING".into());
-                }
-                if line.contains("STOPPED") {
-                    return Ok("STOPPED".into());
-                }
-            }
+        #[cfg(target_os = "windows")]
+        {
+            crate::win_scm::query_service_state(name)
         }
-        if !out.status.success() {
-            return Err(format!("sc query exited with {:?}", out.status.code()));
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = name;
+            Err("WindowsScController is only supported on Windows".into())
         }
-        Ok("UNKNOWN".into())
     }
 
     fn stop_service(&self, name: &str) -> Result<(), String> {
-        let out = std::process::Command::new("sc.exe")
-            .args(["stop", name])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stdout).to_string();
-            if !msg.contains("1062") {
-                return Err(format!(
-                    "sc stop failed ({:?}): {}",
-                    out.status.code(),
-                    msg.trim()
-                ));
-            }
+        #[cfg(target_os = "windows")]
+        {
+            crate::win_scm::stop_service(name)
         }
-        Ok(())
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = name;
+            Err("WindowsScController is only supported on Windows".into())
+        }
     }
 
     fn start_service(&self, name: &str) -> Result<(), String> {
-        let out = std::process::Command::new("sc.exe")
-            .args(["start", name])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stdout).to_string();
-            return Err(format!(
-                "sc start failed ({:?}): {}",
-                out.status.code(),
-                msg.trim()
-            ));
+        #[cfg(target_os = "windows")]
+        {
+            crate::win_scm::start_service(name)
         }
-        Ok(())
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = name;
+            Err("WindowsScController is only supported on Windows".into())
+        }
     }
 }
 

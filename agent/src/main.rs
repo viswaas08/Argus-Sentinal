@@ -6,6 +6,8 @@ mod pipe;
 mod queue;
 mod storage;
 mod sync;
+#[cfg(target_os = "windows")]
+mod win_scm;
 
 use argus_shared::{RemoteCommand, TelemetryReading};
 use executor::{execute_restart_command, WindowsScController};

@@ -37,26 +37,7 @@ pub fn save_identity(data_dir: &Path, id: &PersistedIdentity) -> std::io::Result
 pub fn discover_local_services(limit: usize) -> Vec<String> {
     #[cfg(target_os = "windows")]
     {
-        let out = std::process::Command::new("sc.exe")
-            .args(["query", "type=", "service", "state=", "all"])
-            .output();
-        if let Ok(o) = out {
-            let text = String::from_utf8_lossy(&o.stdout);
-            let mut names = Vec::new();
-            for line in text.lines() {
-                if let Some(rest) = line.trim().strip_prefix("SERVICE_NAME:") {
-                    let name = rest.trim();
-                    if !name.is_empty() {
-                        names.push(name.to_string());
-                        if names.len() >= limit {
-                            break;
-                        }
-                    }
-                }
-            }
-            return names;
-        }
-        Vec::new()
+        crate::win_scm::enumerate_win32_services(limit)
     }
     #[cfg(not(target_os = "windows"))]
     {
