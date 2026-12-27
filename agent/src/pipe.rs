@@ -409,6 +409,7 @@ async fn process_pipe_connection<S>(
     token: String,
     data_dir: PathBuf,
     ipc_ready: Arc<AtomicBool>,
+    caller_is_elevated: bool,
 ) -> std::io::Result<()>
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
@@ -447,7 +448,7 @@ where
             let dir = data_dir.clone();
             let tok = token.clone();
             tokio::task::spawn_blocking(move || {
-                handle_pipe_request(&req, &tok, true, &dir, ready_now)
+                handle_pipe_request(&req, &tok, caller_is_elevated, &dir, ready_now)
             })
             .await
             .unwrap_or_else(|e| PipeResponse {
@@ -508,6 +509,7 @@ pub async fn run_named_pipe_server_at(
     data_dir: PathBuf,
     ipc_ready: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
     use tokio::net::windows::named_pipe::ServerOptions;
 
     let mut first = true;
@@ -520,13 +522,15 @@ pub async fn run_named_pipe_server_at(
         ipc_ready.store(true, Ordering::SeqCst);
 
         server.connect().await?;
+        let caller_elevated =
+            crate::win_ipc::is_pipe_client_elevated(server.as_raw_handle() as isize);
         let token = expected_auth_token.clone();
         let dir = data_dir.clone();
         let ready = Arc::clone(&ipc_ready);
         tokio::spawn(async move {
             let io_res = tokio::time::timeout(
                 Duration::from_secs(5),
-                process_pipe_connection(server, token, dir, ready),
+                process_pipe_connection(server, token, dir, ready, caller_elevated),
             )
             .await;
             if let Err(e) = io_res {
@@ -553,13 +557,14 @@ pub async fn run_unix_socket_server(
     ipc_ready.store(true, Ordering::SeqCst);
     loop {
         let (stream, _) = listener.accept().await?;
+        let caller_elevated = stream.peer_cred().map(|c| c.uid() == 0).unwrap_or(false);
         let token = expected_auth_token.clone();
         let dir = data_dir.clone();
         let ready = Arc::clone(&ipc_ready);
         tokio::spawn(async move {
             let _ = tokio::time::timeout(
                 Duration::from_secs(5),
-                process_pipe_connection(stream, token, dir, ready),
+                process_pipe_connection(stream, token, dir, ready, caller_elevated),
             )
             .await;
         });

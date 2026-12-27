@@ -7,7 +7,17 @@ mod queue;
 mod storage;
 mod sync;
 #[cfg(target_os = "windows")]
+mod win_events;
+#[cfg(target_os = "windows")]
+mod win_ipc;
+#[cfg(target_os = "windows")]
+mod win_job;
+#[cfg(target_os = "windows")]
+mod win_perf;
+#[cfg(target_os = "windows")]
 mod win_scm;
+#[cfg(target_os = "windows")]
+mod win_trust;
 
 use argus_shared::{RemoteCommand, TelemetryReading};
 use executor::{execute_restart_command, WindowsScController};
@@ -168,6 +178,9 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
     let mut prev_mem: Option<f64> = None;
     let mut sync_failures: u32 = 0;
 
+    #[cfg(target_os = "windows")]
+    let _job = win_job::ScopedJobObject::create_kill_on_close().ok();
+
     if let Ok(local_db) = LocalDatabase::open(&data_dir.join("argus_local.db"), 2000, 5000) {
         let _ = local_db.append_log(
             "INFO",
@@ -178,6 +191,10 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                 default_capabilities().len()
             ),
         );
+        #[cfg(target_os = "windows")]
+        for ev in win_events::query_recent_system_events(5) {
+            let _ = local_db.append_log("WARN", "win-eventlog", &ev);
+        }
     }
 
     loop {
@@ -399,6 +416,17 @@ fn main() {
             .and_then(|s| s.queue_len())
             .unwrap_or(0);
         let (hw, procs) = collect_hardware_and_processes(5);
+        #[cfg(target_os = "windows")]
+        let disk_queue = win_perf::sample_disk_queue_length();
+        #[cfg(not(target_os = "windows"))]
+        let disk_queue: Option<f64> = None;
+        #[cfg(target_os = "windows")]
+        let self_signed = std::env::current_exe()
+            .ok()
+            .and_then(|p| win_trust::verify_authenticode_signature(&p).ok())
+            .unwrap_or(false);
+        #[cfg(not(target_os = "windows"))]
+        let self_signed = false;
         println!(
             "{}",
             serde_json::json!({
@@ -408,6 +436,8 @@ fn main() {
                 "queueSize": queue_len,
                 "cpuPercent": hw.cpu_percent,
                 "memoryPercent": hw.memory_percent,
+                "diskQueueLength": disk_queue,
+                "authenticodeSigned": self_signed,
                 "uptimeSecs": hw.uptime_secs,
                 "topProcesses": procs.len(),
                 "dataDir": data_dir,
