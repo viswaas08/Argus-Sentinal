@@ -12,17 +12,17 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 border-b border-[#E4E7EC] pb-5 sm:flex-row sm:items-end sm:justify-between">
+    <div className="flex flex-col gap-3 border-b border-[#E5E7EB] pb-5 sm:flex-row sm:items-end sm:justify-between">
       <div className="space-y-1">
         {eyebrow && (
-          <p className="font-mono text-[11px] font-medium uppercase tracking-wider text-[#54799F]">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#4CAF4F]">
             {eyebrow}
           </p>
         )}
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#182230] sm:text-3xl">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[#263238] sm:text-3xl">
           {title}
         </h1>
-        {description && <p className="max-w-2xl text-sm text-[#667085]">{description}</p>}
+        {description && <p className="max-w-2xl text-sm text-[#717171]">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
     </div>
@@ -32,19 +32,19 @@ export function PageHeader({
 export type Tone = 'healthy' | 'warning' | 'critical' | 'neutral' | 'primary';
 
 const TONE_CLASSES: Record<Tone, string> = {
-  healthy: 'border-[#27845A]/25 bg-[#27845A]/10 text-[#27845A]',
-  warning: 'border-[#B7791F]/25 bg-[#B7791F]/10 text-[#B7791F]',
-  critical: 'border-[#C44747]/25 bg-[#C44747]/10 text-[#C44747]',
-  primary: 'border-[#344B67]/25 bg-[#344B67]/10 text-[#344B67]',
-  neutral: 'border-[#E4E7EC] bg-[#F5F7FA] text-[#667085]',
+  healthy: 'border-[#4CAF4F]/30 bg-[#E8F5E9] text-[#2E7D32]',
+  warning: 'border-amber-200 bg-amber-50 text-amber-800',
+  critical: 'border-rose-200 bg-rose-50 text-rose-700',
+  primary: 'border-[#4CAF4F]/30 bg-[#E8F5E9] text-[#2E7D32]',
+  neutral: 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171]',
 };
 
 const DOT_CLASSES: Record<Tone, string> = {
-  healthy: 'bg-[#27845A]',
-  warning: 'bg-[#B7791F]',
-  critical: 'bg-[#C44747]',
-  primary: 'bg-[#344B67]',
-  neutral: 'bg-[#667085]',
+  healthy: 'bg-[#4CAF4F]',
+  warning: 'bg-amber-500',
+  critical: 'bg-rose-500',
+  primary: 'bg-[#4CAF4F]',
+  neutral: 'bg-[#717171]',
 };
 
 export function StatusIndicator({
@@ -81,13 +81,13 @@ export function SectionCard({
 }) {
   return (
     <section
-      className={`rounded-lg border border-[#E4E7EC] bg-white p-5 ${className}`}
+      className={`rounded-xl border border-[#E5E7EB] bg-white p-5 shadow-xs ${className}`}
     >
       {(title || subtitle || action) && (
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-[#E4E7EC] pb-3">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-2 border-b border-[#E5E7EB] pb-3">
           <div>
             {title && (
-              <h2 className="font-display text-base font-semibold text-[#182230]">{title}</h2>
+              <h2 className="font-display text-base font-semibold text-[#263238]">{title}</h2>
             )}
             {subtitle && <p className="mt-0.5 text-xs text-[#667085]">{subtitle}</p>}
           </div>

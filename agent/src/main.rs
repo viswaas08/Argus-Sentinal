@@ -38,17 +38,32 @@ fn default_data_dir() -> PathBuf {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        PathBuf::from("/var/lib/argus-sentinel")
+        PathBuf::from("/var/lib/argus-agent")
+    }
+}
+
+fn default_ipc_token_path(data_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        data_dir.join("ipc_token")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = data_dir;
+        PathBuf::from("/etc/argus-agent/ipc_token")
     }
 }
 
 fn load_or_create_ipc_token(data_dir: &Path) -> String {
-    let token_path = data_dir.join("ipc_token");
+    let token_path = default_ipc_token_path(data_dir);
     if let Ok(existing) = std::fs::read_to_string(&token_path) {
         let trimmed = existing.trim().to_string();
         if !trimmed.is_empty() {
             return trimmed;
         }
+    }
+    if let Some(parent) = token_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::create_dir_all(data_dir);
     let generated = format!(
@@ -104,7 +119,19 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
             }
         });
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let sock_token = ipc_token.clone();
+        tokio::spawn(async move {
+            if let Err(e) =
+                pipe::run_unix_socket_server(argus_shared::UNIX_SOCKET_PATH.to_string(), sock_token)
+                    .await
+            {
+                tracing::error!("unix socket server exited: {e}");
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = ipc_token;
 
     let mut sample_tick =

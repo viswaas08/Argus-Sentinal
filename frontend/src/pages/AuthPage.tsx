@@ -71,17 +71,17 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             <ArgusLogo className="h-8 w-8" />
             <span className="font-display text-lg font-bold text-[#182230]">Argus Sentinel</span>
           </Link>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-[#182230]">
+          <h1 className="font-display text-3xl font-bold tracking-tight text-[#263238]">
             {mode === 'login' ? 'Sign in to your workspace' : 'Create your Argus account'}
           </h1>
-          <p className="text-sm leading-relaxed text-[#667085]">
-            Access live application monitoring, Adaptation AI incident prioritization, and
+          <p className="text-sm leading-relaxed text-[#717171]">
+            Access local-first fleet monitoring, advisory AI incident explanations, and
             human-approved recovery controls for your Individual or Organization workspace.
           </p>
         </div>
 
         {/* Right form card */}
-        <div className="lg:col-span-7 rounded-lg border border-[#E4E7EC] bg-white p-6 sm:p-8">
+        <div className="lg:col-span-7 rounded-xl border border-[#E5E7EB] bg-white p-6 shadow-xs sm:p-8">
           {!isFirebaseConfigured && (
             <div className="mb-4 rounded-md border border-[#B7791F]/30 bg-[#B7791F]/10 p-3 text-xs text-[#B7791F]">
               Firebase environment variables are not configured. Copy <code>.env.example</code> to{' '}
@@ -106,8 +106,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                   onClick={() => setPlan('individual')}
                   className={`rounded-md border px-3 py-2 text-sm font-medium transition ${
                     plan === 'individual'
-                      ? 'border-[#344B67] bg-[#344B67] text-white'
-                      : 'border-[#E4E7EC] bg-[#F5F7FA] text-[#667085] hover:text-[#182230]'
+                      ? 'border-[#4CAF4F] bg-[#4CAF4F] text-white'
+                      : 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171] hover:text-[#263238]'
                   }`}
                 >
                   Individual
@@ -117,8 +117,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                   onClick={() => setPlan('organization')}
                   className={`rounded-md border px-3 py-2 text-sm font-medium transition ${
                     plan === 'organization'
-                      ? 'border-[#344B67] bg-[#344B67] text-white'
-                      : 'border-[#E4E7EC] bg-[#F5F7FA] text-[#667085] hover:text-[#182230]'
+                      ? 'border-[#4CAF4F] bg-[#4CAF4F] text-white'
+                      : 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171] hover:text-[#263238]'
                   }`}
                 >
                   Organization
@@ -216,14 +216,14 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             {mode === 'login' ? (
               <>
                 New to Argus Sentinel?{' '}
-                <Link to="/register" className="font-semibold text-[#344B67] hover:underline">
+                <Link to="/register" className="font-semibold text-[#4CAF4F] hover:underline">
                   Create an account
                 </Link>
               </>
             ) : (
               <>
                 Already have an account?{' '}
-                <Link to="/login" className="font-semibold text-[#344B67] hover:underline">
+                <Link to="/login" className="font-semibold text-[#4CAF4F] hover:underline">
                   Sign in
                 </Link>
               </>

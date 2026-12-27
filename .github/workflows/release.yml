@@ -426,12 +426,12 @@ jobs:
             python scripts/validate_firebase_env.py --app-dir connection-center --check-dist
           fi
 
-      - name: Package Linux Host Agent (PyInstaller) & verify binary
+      - name: Build Rust Linux Host Agent & verify binary
         run: |
-          pyinstaller --clean --noconfirm installers/linux/argus_agent_linux.spec
-          ./dist/argus-agent --version
-          ./dist/argus-agent --health
-          cp -f ./dist/argus-agent ./src-tauri/resources/argus-agent
+          cargo build --release -p argus-agent
+          ./target/release/argus-agent --version
+          ./target/release/argus-agent --health
+          cp -f ./target/release/argus-agent ./src-tauri/resources/argus-agent
           chmod +x ./src-tauri/resources/argus-agent
 
       - name: Preflight Tauri icons & resources
@@ -448,7 +448,7 @@ jobs:
           mkdir -p release-artifacts/linux
           FOUND=0
           for ext in deb rpm AppImage; do
-            for f in src-tauri/target/release/bundle/$ext/*.$ext src-tauri/target/release/bundle/*/*.$ext; do
+            for f in target/release/bundle/$ext/*.$ext target/release/bundle/*/*.$ext src-tauri/target/release/bundle/$ext/*.$ext src-tauri/target/release/bundle/*/*.$ext; do
               if [ -f "$f" ] && [ -s "$f" ]; then
                 cp -f "$f" release-artifacts/linux/
                 FOUND=$((FOUND + 1))
@@ -459,7 +459,7 @@ jobs:
             echo "Error: No Linux packages (.deb, .rpm, .AppImage) were generated!" >&2
             exit 1
           fi
-          cp -f ./dist/argus-agent "release-artifacts/linux/Argus-Sentinel-Standalone-HostAgent-${VER}-linux-x64"
+          cp -f ./target/release/argus-agent "release-artifacts/linux/Argus-Sentinel-Standalone-HostAgent-${VER}-linux-x64"
           cp -f installers/linux/argus-sentinel-server.sh release-artifacts/linux/
           cp -f installers/linux/install-argus.sh release-artifacts/linux/
           cp -f installers/linux/argus-agent.service release-artifacts/linux/

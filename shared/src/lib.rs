@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\argus-sentinel-agent";
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const UNIX_SOCKET_PATH: &str = "/run/argus-agent/argus.sock";
+pub const PROTOCOL_VERSION: &str = "1.0";
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 pub const CRITICAL_WINDOWS_SERVICE_DENYLIST: &[&str] = &[
@@ -41,7 +42,13 @@ pub enum PipeOperation {
     SetWatchedServices,
     RunChecks,
     GetDiagnostics,
+    GetAgentDiagnostics,
+    CheckUpdates,
+    RequestSafeServiceRestart,
+    DisconnectIntegration,
     Unenroll,
+    #[serde(other)]
+    Unknown,
 }
 
 impl PipeOperation {
@@ -53,13 +60,35 @@ impl PipeOperation {
     }
 }
 
+fn deserialize_protocol_version<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Number(n) => {
+            if n.as_u64() == Some(1) {
+                Ok("1.0".to_string())
+            } else {
+                Ok(n.to_string())
+            }
+        }
+        _ => Err(serde::de::Error::custom(
+            "expected string or number protocolVersion",
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipeRequest {
-    pub protocol_version: u32,
+    #[serde(deserialize_with = "deserialize_protocol_version")]
+    pub protocol_version: String,
     pub request_id: String,
     pub correlation_id: String,
     pub operation: PipeOperation,
+    #[serde(alias = "auth_token")]
     pub auth_token: String,
     #[serde(default)]
     pub params: serde_json::Value,
@@ -75,7 +104,7 @@ pub struct PipeError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PipeResponse {
-    pub protocol_version: u32,
+    pub protocol_version: String,
     pub request_id: String,
     pub correlation_id: String,
     pub ok: bool,
@@ -166,7 +195,7 @@ mod tests {
     #[test]
     fn frame_roundtrip_and_size_limit() {
         let req = PipeRequest {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: PROTOCOL_VERSION.to_string(),
             request_id: "r1".into(),
             correlation_id: "c1".into(),
             operation: PipeOperation::GetServiceStatus,
