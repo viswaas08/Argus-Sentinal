@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { ArrowLeft, Ban } from 'lucide-react';
+import { ArrowLeft, Ban, Edit3, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
 import { db, isFirebaseConfigured } from '../../lib/firebase';
-import { revokeMachineApi } from '../../services/backendApi';
+import { reEnrollDeviceApi, revokeMachineApi, updateDeviceApi } from '../../services/backendApi';
 import { EmptyState, PageHeader, SectionCard, StatusIndicator } from '../../components/ui/ExecutiveUI';
 
 type MachineTab = 'overview' | 'performance' | 'services' | 'incidents' | 'logs';
@@ -19,14 +19,19 @@ export function MachineDetailPage() {
   const [inventory, setInventory] = useState<Record<string, unknown> | null>(null);
   const [metrics, setMetrics] = useState<Record<string, unknown>[]>([]);
   const [incidents, setIncidents] = useState<Record<string, unknown>[]>([]);
-  const [revoking, setRevoking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [reEnrollCode, setReEnrollCode] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (!activeWorkspace || !machineId || !isFirebaseConfigured || !db) return;
     const orgId = activeWorkspace.org.id;
 
     const u1 = onSnapshot(doc(db, 'organizations', orgId, 'agents', machineId), (s) => {
-      setAgent(s.exists() ? { id: s.id, ...s.data() } : null);
+      const data = s.exists() ? { id: s.id, ...s.data() } : null;
+      setAgent(data);
+      if (data && !newName) setNewName(String((data as Record<string, unknown>).name || ''));
     });
     const u2 = onSnapshot(doc(db, 'organizations', orgId, 'machineInventory', machineId), (s) => {
       setInventory(s.exists() ? s.data() : null);
@@ -47,20 +52,53 @@ export function MachineDetailPage() {
     };
   }, [activeWorkspace, machineId, registerListener]);
 
+  const handleRename = async () => {
+    if (!user || !activeWorkspace || !machineId || !newName.trim()) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await updateDeviceApi(user, activeWorkspace.org.id, machineId, { name: newName.trim() });
+      setFeedback('Device name updated.');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Rename failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReEnroll = async () => {
+    if (!user || !activeWorkspace || !machineId) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await reEnrollDeviceApi(user, activeWorkspace.org.id, machineId);
+      setReEnrollCode(res.code);
+      setFeedback('New single-use re-enrollment code generated.');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Re-enroll failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRevoke = async () => {
     if (!user || !activeWorkspace || !machineId) return;
-    setRevoking(true);
+    setBusy(true);
+    setFeedback(null);
     try {
       await revokeMachineApi(user, activeWorkspace.org.id, machineId);
+      setFeedback('Device revoked and tokens invalidated.');
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Revoke failed.');
     } finally {
-      setRevoking(false);
+      setBusy(false);
     }
   };
 
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
-        <Link to="/app/fleet" className="inline-flex items-center gap-1 text-xs font-semibold text-[#4CAF4F] hover:underline">
+        <Link to="/app/fleet" className="inline-flex items-center gap-1 text-xs font-semibold text-[#F97316] hover:underline">
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Fleet
         </Link>
       </div>
@@ -70,34 +108,59 @@ export function MachineDetailPage() {
         title={String(agent?.name || agent?.hostname || machineId || 'Machine')}
         description={`Host ID: ${machineId} · OS: ${String(agent?.osVersion || 'Pending')} · Agent v${String(agent?.agentVersion || '1.0.10')}`}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <StatusIndicator
-              tone={agent?.status === 'ready' ? 'healthy' : agent?.status === 'offline' ? 'critical' : 'warning'}
+              tone={agent?.status === 'ready' || agent?.status === 'online' ? 'healthy' : agent?.status === 'offline' || agent?.status === 'revoked' ? 'critical' : 'warning'}
               label={String(agent?.status || 'pending')}
             />
-            {permissions?.canManageOrgSettings && agent?.status !== 'revoked' && (
-              <button
-                type="button"
-                disabled={revoking}
-                onClick={handleRevoke}
-                className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-              >
-                <Ban className="h-3.5 w-3.5" /> Revoke
-              </button>
+            {permissions?.canManageOrgSettings && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleReEnroll}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#262B36] bg-[#161920] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-[#1E222B] disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-[#F97316]" /> Re-enroll
+                </button>
+                {agent?.status !== 'revoked' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleRevoke}
+                    className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    <Ban className="h-3.5 w-3.5" /> Revoke
+                  </button>
+                )}
+              </>
             )}
           </div>
         }
       />
 
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-[#E5E7EB] pb-2">
+      {feedback && (
+        <div className="rounded-lg border border-orange-500/30 bg-orange-500/10 px-4 py-2.5 text-xs text-orange-300">
+          {feedback}
+        </div>
+      )}
+
+      {reEnrollCode && (
+        <SectionCard title="Re-Enrollment Code (Shown Once)" subtitle="Paste this code into Connection Center or the agent CLI">
+          <p className="break-all rounded-md border border-[#262B36] bg-[#0F1115] p-3 font-mono text-xs text-orange-300">
+            {reEnrollCode}
+          </p>
+        </SectionCard>
+      )}
+
+      <div className="flex flex-wrap gap-2 border-b border-[#262B36] pb-2">
         {(['overview', 'performance', 'services', 'incidents', 'logs'] as MachineTab[]).map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => setTab(t)}
             className={`rounded-md px-3 py-1.5 text-xs font-semibold capitalize ${
-              tab === t ? 'bg-[#E8F5E9] text-[#2E7D32]' : 'text-[#717171] hover:bg-[#FFFFFF]'
+              tab === t ? 'bg-orange-500/15 text-[#F97316]' : 'text-slate-400 hover:bg-[#161920]'
             }`}
           >
             {t}
@@ -106,18 +169,41 @@ export function MachineDetailPage() {
       </div>
 
       {tab === 'overview' && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <InfoBox label="Hostname" value={String(inventory?.hostname || agent?.hostname || 'Pending')} />
-          <InfoBox label="Architecture" value={String(inventory?.arch || 'x86_64')} />
-          <InfoBox label="CPU Cores" value={String(inventory?.cpuCores || '-')} />
-          <InfoBox
-            label="Memory"
-            value={
-              inventory?.totalMemoryBytes
-                ? `${Math.round(Number(inventory.totalMemoryBytes) / (1024 * 1024 * 1024))} GB`
-                : '-'
-            }
-          />
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <InfoBox label="Hostname" value={String(inventory?.hostname || agent?.hostname || 'Pending')} />
+            <InfoBox label="Architecture" value={String(inventory?.arch || 'x86_64')} />
+            <InfoBox label="CPU Cores" value={String(inventory?.cpuCores || '-')} />
+            <InfoBox
+              label="Memory"
+              value={
+                inventory?.totalMemoryBytes
+                  ? `${Math.round(Number(inventory.totalMemoryBytes) / (1024 * 1024 * 1024))} GB`
+                  : '-'
+              }
+            />
+          </div>
+
+          {permissions?.canManageOrgSettings && (
+            <SectionCard title="Device Settings" subtitle="Rename device display label">
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Device display name"
+                  className="flex-1 rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-1.5 text-sm text-slate-100 focus:border-[#F97316] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !newName.trim()}
+                  onClick={handleRename}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#F97316] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#EA580C] disabled:opacity-50"
+                >
+                  <Edit3 className="h-3.5 w-3.5" /> Save Name
+                </button>
+              </div>
+            </SectionCard>
+          )}
         </div>
       )}
 
@@ -128,11 +214,11 @@ export function MachineDetailPage() {
           ) : (
             <div className="space-y-2 text-xs">
               {metrics.map((m) => (
-                <div key={String(m.id)} className="flex items-center justify-between rounded-md border border-[#E5E7EB] bg-[#F5F7FA] px-3 py-2">
-                  <span className="font-mono text-[#263238]">{String(m.id)}</span>
-                  <span className="text-[#4D4D4D]">
-                    CPU: <strong>{Number(m.cpu || 0).toFixed(1)}%</strong> · RAM:{' '}
-                    <strong>{Number(m.memory || 0).toFixed(1)}%</strong>
+                <div key={String(m.id)} className="flex items-center justify-between rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-2">
+                  <span className="font-mono text-slate-200">{String(m.id)}</span>
+                  <span className="text-slate-400">
+                    CPU: <strong className="text-slate-100">{Number(m.cpu || 0).toFixed(1)}%</strong> · RAM:{' '}
+                    <strong className="text-slate-100">{Number(m.memory || 0).toFixed(1)}%</strong>
                   </span>
                 </div>
               ))}
@@ -146,7 +232,7 @@ export function MachineDetailPage() {
           {Array.isArray(agent?.watchedServices) && agent.watchedServices.length > 0 ? (
             <div className="flex flex-wrap gap-2">
               {(agent.watchedServices as string[]).map((svc) => (
-                <span key={svc} className="rounded-md bg-[#E8F5E9] px-3 py-1 text-xs font-semibold text-[#2E7D32]">
+                <span key={svc} className="rounded-md border border-orange-500/30 bg-orange-500/10 px-3 py-1 text-xs font-semibold text-orange-300">
                   {svc}
                 </span>
               ))}
@@ -162,12 +248,12 @@ export function MachineDetailPage() {
           {incidents.length === 0 ? (
             <EmptyState title="No incidents on this host" description="All local intelligence checks are healthy." />
           ) : (
-            <div className="divide-y divide-[#E5E7EB]">
+            <div className="divide-y divide-[#262B36]">
               {incidents.map((inc) => (
                 <div key={String(inc.id)} className="flex items-center justify-between py-2.5 text-xs">
                   <div>
-                    <p className="font-semibold text-[#263238]">{String(inc.type || inc.id)} · {String(inc.target || '')}</p>
-                    <p className="text-[#717171]">Severity: {String(inc.severity || 'P2')}</p>
+                    <p className="font-semibold text-slate-100">{String(inc.type || inc.id)} · {String(inc.target || '')}</p>
+                    <p className="text-slate-400">Severity: {String(inc.severity || 'P2')}</p>
                   </div>
                   <StatusIndicator
                     tone={inc.status === 'resolved' ? 'healthy' : 'critical'}
@@ -182,7 +268,7 @@ export function MachineDetailPage() {
 
       {tab === 'logs' && (
         <SectionCard title="Agent & Diagnostic Logs" subtitle="Use Logs & Diagnostics for full-fleet log bundles">
-          <Link to="/app/diagnostics" className="text-xs font-semibold text-[#4CAF4F] hover:underline">
+          <Link to="/app/diagnostics" className="text-xs font-semibold text-[#F97316] hover:underline">
             Open Centralized Diagnostics →
           </Link>
         </SectionCard>
@@ -193,9 +279,9 @@ export function MachineDetailPage() {
 
 function InfoBox({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-4">
-      <p className="text-xs text-[#717171]">{label}</p>
-      <p className="mt-1 text-base font-bold text-[#263238]">{value}</p>
+    <div className="rounded-xl border border-[#262B36] bg-[#161920] p-4">
+      <p className="text-xs text-slate-400">{label}</p>
+      <p className="mt-1 text-base font-bold text-slate-100">{value}</p>
     </div>
   );
 }

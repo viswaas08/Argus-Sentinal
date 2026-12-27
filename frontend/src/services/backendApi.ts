@@ -118,3 +118,24 @@ export function sendTestAlertApi(user: User, orgId: string) {
     { method: 'POST' }
   );
 }
+
+export function updateDeviceApi(
+  user: User,
+  orgId: string,
+  agentId: string,
+  patch: { name?: string; environment?: 'Production' | 'Staging' | 'Testing' | 'Development' }
+) {
+  return apiRequest<{ ok: boolean }>(
+    user,
+    `/api/v1/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}`,
+    { method: 'PATCH', body: patch }
+  );
+}
+
+export function reEnrollDeviceApi(user: User, orgId: string, agentId: string) {
+  return apiRequest<{ enrollmentId: string; agentId: string; code: string; expiresAt: string }>(
+    user,
+    `/api/v1/orgs/${encodeURIComponent(orgId)}/agents/${encodeURIComponent(agentId)}/re-enroll`,
+    { method: 'POST' }
+  );
+}

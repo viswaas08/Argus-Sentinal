@@ -60,15 +60,20 @@ function createFakeFirestore() {
       };
     },
   });
+  let txQueue = Promise.resolve();
   return {
     store,
     collection: (name) => makeColRef(name),
-    async runTransaction(fn) {
-      return fn({
-        get: (ref) => ref.get(),
-        set: (ref, data) => ref.set(data),
-        update: (ref, data) => ref.update(data),
-      });
+    runTransaction(fn) {
+      const next = txQueue.then(() =>
+        fn({
+          get: (ref) => ref.get(),
+          set: (ref, data) => ref.set(data),
+          update: (ref, data) => ref.update(data),
+        })
+      );
+      txQueue = next.catch(() => {});
+      return next;
     },
   };
 }
@@ -560,6 +565,35 @@ test('Argus 2.0: inventory, 2h telemetry summary, local incident sync, diagnosti
       }),
     });
     assert.equal(profRes.status, 200);
+
+    // Device rename, re-enroll, and concurrent claim safety (exactly one succeeds)
+    const patchRes = await fetch(`${ctx.baseUrl}/api/v1/orgs/org-1/agents/ag-20`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'win-prod-renamed', environment: 'Production' }),
+    });
+    assert.equal(patchRes.status, 200);
+
+    const reRes = await fetch(`${ctx.baseUrl}/api/v1/orgs/org-1/agents/ag-20/re-enroll`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin-tok' },
+    });
+    assert.equal(reRes.status, 201);
+    const reBody = await reRes.json();
+    const [c1, c2] = await Promise.all([
+      fetch(`${ctx.baseUrl}/api/v1/agents/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: reBody.code, hostname: 'win-1', osVersion: 'Windows 11', agentVersion: '1.0.10' }),
+      }),
+      fetch(`${ctx.baseUrl}/api/v1/agents/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: reBody.code, hostname: 'win-2', osVersion: 'Windows 11', agentVersion: '1.0.10' }),
+      }),
+    ]);
+    const statuses = [c1.status, c2.status].sort();
+    assert.deepEqual(statuses, [200, 409]);
   } finally {
     await ctx.close();
   }

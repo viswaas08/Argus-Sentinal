@@ -103,7 +103,7 @@ export function OverviewPage() {
         actions={
           <Link
             to="/app/fleet"
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#4CAF4F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#43A047]"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#F97316] px-4 py-2 text-xs font-semibold text-white hover:bg-[#EA580C]"
           >
             Manage Fleet <ArrowRight className="h-3.5 w-3.5" />
           </Link>
@@ -130,7 +130,7 @@ export function OverviewPage() {
           title="Registered Fleet Status"
           subtitle="Live Rust agent connection states"
           action={
-            <Link to="/app/fleet" className="text-xs font-semibold text-[#4CAF4F] hover:underline">
+            <Link to="/app/fleet" className="text-xs font-semibold text-[#F97316] hover:underline">
               View all
             </Link>
           }
@@ -142,25 +142,25 @@ export function OverviewPage() {
               action={
                 <Link
                   to="/app/fleet"
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#4CAF4F] px-3 py-1.5 text-xs font-semibold text-white"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#F97316] px-3 py-1.5 text-xs font-semibold text-white"
                 >
                   Enroll Machine
                 </Link>
               }
             />
           ) : (
-            <div className="divide-y divide-[#E5E7EB]">
+            <div className="divide-y divide-[#262B36]">
               {agents.slice(0, 6).map((a) => (
                 <Link
                   key={String(a.id)}
                   to={`/app/fleet/${String(a.id)}`}
-                  className="flex items-center justify-between py-3 hover:bg-[#F5F7FA] px-2 rounded-md"
+                  className="flex items-center justify-between rounded-md px-2 py-3 hover:bg-[#1E222B]"
                 >
                   <div>
-                    <p className="text-sm font-semibold text-[#263238]">
+                    <p className="text-sm font-semibold text-slate-100">
                       {String(a.name || a.hostname || a.id)}
                     </p>
-                    <p className="text-xs text-[#717171]">
+                    <p className="text-xs text-slate-400">
                       {String(a.osVersion || 'Pending OS info')} · v{String(a.agentVersion || '1.0.10')}
                     </p>
                   </div>
@@ -190,14 +190,14 @@ export function OverviewPage() {
               description="Operational events appear here as agents enroll, report incidents, or execute approved commands."
             />
           ) : (
-            <div className="divide-y divide-[#E5E7EB]">
+            <div className="divide-y divide-[#262B36]">
               {auditLogs.map((log) => (
                 <div key={String(log.id)} className="flex items-center justify-between py-2.5 text-xs">
                   <div>
-                    <span className="font-semibold text-[#263238]">{String(log.action || '')}</span>
-                    <p className="text-[#717171]">Target: {String(log.targetId || '-')}</p>
+                    <span className="font-semibold text-slate-100">{String(log.action || '')}</span>
+                    <p className="text-slate-400">Target: {String(log.targetId || '-')}</p>
                   </div>
-                  <span className="rounded bg-[#F5F7FA] px-2 py-0.5 text-[11px] text-[#717171]">
+                  <span className="rounded border border-[#262B36] bg-[#0F1115] px-2 py-0.5 text-[11px] text-slate-400">
                     {String(log.actorType || 'system')}
                   </span>
                 </div>
@@ -223,22 +223,22 @@ function KpiCard({
 }) {
   const badgeClass =
     tone === 'green'
-      ? 'bg-[#E8F5E9] text-[#4CAF4F]'
+      ? 'bg-emerald-500/15 text-emerald-400'
       : tone === 'amber'
-      ? 'bg-amber-50 text-amber-600'
+      ? 'bg-amber-500/15 text-amber-300'
       : tone === 'red'
-      ? 'bg-rose-50 text-rose-600'
-      : 'bg-[#F5F7FA] text-[#4D4D4D]';
+      ? 'bg-rose-500/15 text-rose-400'
+      : 'bg-orange-500/15 text-[#F97316]';
 
   return (
-    <div className="rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-4 shadow-xs">
+    <div className="rounded-xl border border-[#262B36] bg-[#161920] p-4">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-[#717171]">{label}</span>
+        <span className="text-xs font-medium text-slate-400">{label}</span>
         <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${badgeClass}`}>
           <Icon className="h-4 w-4" />
         </div>
       </div>
-      <p className="mt-2 text-2xl font-bold text-[#263238] tabular-nums">{value}</p>
+      <p className="mt-2 text-2xl font-bold text-slate-100 tabular-nums">{value}</p>
     </div>
   );
 }

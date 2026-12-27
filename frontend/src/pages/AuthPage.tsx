@@ -63,25 +63,25 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] px-4 py-12 text-[#182230]">
+    <div className="min-h-screen bg-[#0F1115] px-4 py-12 text-slate-100">
       <div className="mx-auto grid max-w-5xl grid-cols-1 items-start gap-8 lg:grid-cols-12">
         {/* Left editorial context column */}
         <div className="lg:col-span-5 space-y-4 pt-4">
           <Link to="/" className="inline-flex items-center gap-2.5">
             <ArgusLogo className="h-8 w-8" />
-            <span className="font-display text-lg font-bold text-[#182230]">Argus Sentinel</span>
+            <span className="font-display text-lg font-bold text-slate-100">Argus Sentinel</span>
           </Link>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-[#263238]">
+          <h1 className="font-display text-3xl font-bold tracking-tight text-slate-100">
             {mode === 'login' ? 'Sign in to your workspace' : 'Create your Argus account'}
           </h1>
-          <p className="text-sm leading-relaxed text-[#717171]">
+          <p className="text-sm leading-relaxed text-slate-400">
             Access local-first fleet monitoring, advisory AI incident explanations, and
             human-approved recovery controls for your Individual or Organization workspace.
           </p>
         </div>
 
         {/* Right form card */}
-        <div className="lg:col-span-7 rounded-xl border border-[#E5E7EB] bg-white p-6 shadow-xs sm:p-8">
+        <div className="lg:col-span-7 rounded-xl border border-[#262B36] bg-[#161920] p-6 sm:p-8">
           {!isFirebaseConfigured && (
             <div className="mb-4 rounded-md border border-[#B7791F]/30 bg-[#B7791F]/10 p-3 text-xs text-[#B7791F]">
               Firebase environment variables are not configured. Copy <code>.env.example</code> to{' '}
@@ -106,8 +106,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                   onClick={() => setPlan('individual')}
                   className={`rounded-md border px-3 py-2 text-sm font-medium transition ${
                     plan === 'individual'
-                      ? 'border-[#4CAF4F] bg-[#4CAF4F] text-white'
-                      : 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171] hover:text-[#263238]'
+                      ? 'border-[#F97316] bg-[#F97316] text-white'
+                      : 'border-[#262B36] bg-[#0F1115] text-slate-400 hover:text-slate-100'
                   }`}
                 >
                   Individual
@@ -117,8 +117,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                   onClick={() => setPlan('organization')}
                   className={`rounded-md border px-3 py-2 text-sm font-medium transition ${
                     plan === 'organization'
-                      ? 'border-[#4CAF4F] bg-[#4CAF4F] text-white'
-                      : 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171] hover:text-[#263238]'
+                      ? 'border-[#F97316] bg-[#F97316] text-white'
+                      : 'border-[#262B36] bg-[#0F1115] text-slate-400 hover:text-slate-100'
                   }`}
                 >
                   Organization
@@ -207,23 +207,23 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             type="button"
             disabled={submitting}
             onClick={handleGoogleSignIn}
-            className="w-full rounded-md border border-[#E4E7EC] bg-white py-2.5 text-sm font-medium text-[#182230] hover:bg-[#F5F7FA] disabled:opacity-50"
+            className="w-full rounded-md border border-[#262B36] bg-[#0F1115] py-2.5 text-sm font-medium text-slate-200 hover:bg-[#1E222B] disabled:opacity-50"
           >
             Continue with Google
           </button>
 
-          <p className="mt-6 text-center text-xs text-[#667085]">
+          <p className="mt-6 text-center text-xs text-slate-400">
             {mode === 'login' ? (
               <>
                 New to Argus Sentinel?{' '}
-                <Link to="/register" className="font-semibold text-[#4CAF4F] hover:underline">
+                <Link to="/register" className="font-semibold text-[#F97316] hover:underline">
                   Create an account
                 </Link>
               </>
             ) : (
               <>
                 Already have an account?{' '}
-                <Link to="/login" className="font-semibold text-[#4CAF4F] hover:underline">
+                <Link to="/login" className="font-semibold text-[#F97316] hover:underline">
                   Sign in
                 </Link>
               </>

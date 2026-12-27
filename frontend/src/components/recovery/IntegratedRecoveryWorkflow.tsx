@@ -106,22 +106,22 @@ export function IntegratedRecoveryWorkflow({
   };
 
   return (
-    <div className="space-y-4 rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] pb-3">
+    <div className="space-y-4 rounded-xl border border-[#262B36] bg-[#161920] p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262B36] pb-3">
         <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#E8F5E9] text-[#4CAF4F]">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-500/15 text-[#F97316]">
             <Terminal className="h-4 w-4" />
           </div>
           <div>
-            <h4 className="text-sm font-semibold text-[#263238]">
+            <h4 className="text-sm font-semibold text-slate-100">
               7-Stage Deterministic Recovery Workflow
             </h4>
-            <p className="text-xs text-[#717171]">
+            <p className="text-xs text-slate-400">
               Target: {app?.displayName || targetAgentId || 'Host'} • Service: {targetService}
             </p>
           </div>
         </div>
-        <span className="rounded-full bg-[#F5F7FA] px-2.5 py-1 text-xs font-medium text-[#263238]">
+        <span className="rounded-full border border-[#262B36] bg-[#0F1115] px-2.5 py-1 text-xs font-medium text-slate-200">
           Status: {incident.status || 'open'}
         </span>
       </div>
@@ -137,10 +137,10 @@ export function IntegratedRecoveryWorkflow({
               key={label}
               className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium ${
                 done
-                  ? 'border-[#4CAF4F]/40 bg-[#E8F5E9] text-[#2E7D32]'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
                   : active
-                  ? 'border-[#4CAF4F] bg-[#FFFFFF] text-[#263238] ring-1 ring-[#4CAF4F]/30'
-                  : 'border-[#E5E7EB] bg-[#F5F7FA] text-[#717171]'
+                  ? 'border-[#F97316] bg-[#0F1115] text-slate-100 ring-1 ring-orange-500/30'
+                  : 'border-[#262B36] bg-[#0F1115] text-slate-400'
               }`}
             >
               {label}
@@ -150,17 +150,17 @@ export function IntegratedRecoveryWorkflow({
       </div>
 
       {/* Action Panel */}
-      <div className="rounded-lg border border-[#E5E7EB] bg-[#F5F7FA] p-4">
+      <div className="rounded-lg border border-[#262B36] bg-[#0F1115] p-4">
         {incident.status === 'resolved' ? (
-          <div className="flex items-center gap-2 text-sm font-medium text-[#2E7D32]">
+          <div className="flex items-center gap-2 text-sm font-medium text-emerald-400">
             <CheckCircle2 className="h-4 w-4" />
             Incident verified and resolved.
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="text-xs text-[#4D4D4D]">
-              <p className="font-semibold text-[#263238]">Previewed Command</p>
-              <p className="mt-1 font-mono text-[11px] text-[#717171]">
+            <div className="text-xs text-slate-300">
+              <p className="font-semibold text-slate-100">Previewed Command</p>
+              <p className="mt-1 font-mono text-[11px] text-slate-400">
                 action=restart_service · agentId={targetAgentId || 'unassigned'} · target={targetService} · expiresIn=300s
               </p>
             </div>
@@ -170,9 +170,9 @@ export function IntegratedRecoveryWorkflow({
                 type="button"
                 disabled={busy || incident.status !== 'open'}
                 onClick={handleAcknowledge}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#263238] hover:bg-[#F5F7FA] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#262B36] bg-[#161920] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1E222B] disabled:opacity-50"
               >
-                <ShieldCheck className="h-3.5 w-3.5 text-[#4CAF4F]" />
+                <ShieldCheck className="h-3.5 w-3.5 text-[#F97316]" />
                 Acknowledge
               </button>
 
@@ -180,7 +180,7 @@ export function IntegratedRecoveryWorkflow({
                 type="button"
                 disabled={busy || !canApprove || !targetAgentId}
                 onClick={handleApproveRestart}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#4CAF4F] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#43A047] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#F97316] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#EA580C] disabled:opacity-50"
               >
                 <Play className="h-3.5 w-3.5" />
                 {busy ? 'Dispatching...' : 'Approve & Dispatch Restart'}
@@ -188,20 +188,20 @@ export function IntegratedRecoveryWorkflow({
             </div>
 
             {!canApprove && (
-              <p className="flex items-center gap-1.5 text-xs text-amber-700">
+              <p className="flex items-center gap-1.5 text-xs text-amber-300">
                 <ShieldAlert className="h-3.5 w-3.5" />
                 Owner, Admin, or Manager role required to approve remote restarts.
               </p>
             )}
             {commandId && (
-              <p className="text-xs text-[#2E7D32]">
+              <p className="text-xs text-emerald-400">
                 Command queued (<code>{commandId}</code>). Waiting for Rust agent execution &amp; 30s continuous verification.
               </p>
             )}
           </div>
         )}
 
-        {error && <p className="mt-2 text-xs text-rose-700">{error}</p>}
+        {error && <p className="mt-2 text-xs text-rose-400">{error}</p>}
       </div>
     </div>
   );

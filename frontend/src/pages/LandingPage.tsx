@@ -40,15 +40,14 @@ const CAPABILITIES = [
 
 export function LandingPage() {
   return (
-    <div className="min-h-screen bg-[#FFFFFF] text-[#263238]">
-      {/* Header */}
-      <header className="border-b border-[#E5E7EB] bg-[#FFFFFF]">
+    <div className="min-h-screen bg-[#0F1115] text-slate-100">
+      <header className="border-b border-[#262B36] bg-[#161920]">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
           <div className="flex items-center gap-3">
             <ArgusLogo className="h-9 w-9" />
             <div>
-              <span className="text-lg font-bold tracking-tight text-[#263238]">Argus Sentinel</span>
-              <span className="ml-2 rounded-full bg-[#E8F5E9] px-2 py-0.5 text-[11px] font-semibold text-[#2E7D32]">
+              <span className="text-lg font-bold tracking-tight text-slate-100">Argus Sentinel</span>
+              <span className="ml-2 rounded-md border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[11px] font-semibold text-[#F97316]">
                 2.0
               </span>
             </div>
@@ -56,13 +55,13 @@ export function LandingPage() {
           <div className="flex items-center gap-3">
             <Link
               to="/login"
-              className="rounded-md px-4 py-2 text-sm font-medium text-[#4CAF4F] hover:bg-[#E8F5E9]"
+              className="rounded-md px-4 py-2 text-sm font-medium text-slate-300 hover:bg-[#1E222B] hover:text-white"
             >
               Sign In
             </Link>
             <Link
               to="/register"
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#4CAF4F] px-4 py-2 text-sm font-semibold text-white hover:bg-[#43A047]"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#F97316] px-4 py-2 text-sm font-semibold text-white hover:bg-[#EA580C]"
             >
               Get Started <ArrowRight className="h-4 w-4" />
             </Link>
@@ -70,18 +69,17 @@ export function LandingPage() {
         </div>
       </header>
 
-      {/* Hero */}
-      <section className="bg-[#F5F7FA] py-20">
+      <section className="border-b border-[#262B36] py-20">
         <div className="mx-auto grid max-w-6xl items-center gap-12 px-6 lg:grid-cols-2">
           <div>
-            <span className="inline-flex items-center gap-2 rounded-full bg-[#E8F5E9] px-3 py-1 text-xs font-semibold text-[#2E7D32]">
+            <span className="inline-flex items-center gap-2 rounded-md border border-orange-500/30 bg-orange-500/10 px-3 py-1 text-xs font-semibold text-[#F97316]">
               <Server className="h-3.5 w-3.5" /> Local-First Distributed Infrastructure Control Plane
             </span>
-            <h1 className="mt-5 text-4xl font-bold leading-tight tracking-tight text-[#263238] sm:text-5xl">
+            <h1 className="mt-5 text-4xl font-bold leading-tight tracking-tight text-slate-100 sm:text-5xl">
               Autonomous local monitoring with{' '}
-              <span className="text-[#4CAF4F]">human-approved recovery</span>.
+              <span className="text-[#F97316]">human-approved recovery</span>.
             </h1>
-            <p className="mt-4 text-base leading-relaxed text-[#717171]">
+            <p className="mt-4 text-base leading-relaxed text-slate-400">
               Monitor Windows and Linux hosts with a native Rust background service. Detect service
               failures locally, sync critical incidents immediately, and verify every approved
               recovery across your entire fleet.
@@ -89,56 +87,55 @@ export function LandingPage() {
             <div className="mt-8 flex flex-wrap gap-3">
               <Link
                 to="/register"
-                className="inline-flex items-center gap-2 rounded-md bg-[#4CAF4F] px-6 py-3 text-sm font-semibold text-white hover:bg-[#43A047]"
+                className="inline-flex items-center gap-2 rounded-md bg-[#F97316] px-6 py-3 text-sm font-semibold text-white hover:bg-[#EA580C]"
               >
                 Launch Workspace <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
                 to="/login"
-                className="inline-flex items-center gap-2 rounded-md border border-[#E5E7EB] bg-[#FFFFFF] px-6 py-3 text-sm font-semibold text-[#263238] hover:bg-[#F5F7FA]"
+                className="inline-flex items-center gap-2 rounded-md border border-[#262B36] bg-[#161920] px-6 py-3 text-sm font-semibold text-slate-200 hover:bg-[#1E222B]"
               >
-                <Terminal className="h-4 w-4 text-[#4CAF4F]" /> Fleet Console
+                <Terminal className="h-4 w-4 text-[#F97316]" /> Fleet Console
               </Link>
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 shadow-sm">
-            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-4">
-              <span className="text-sm font-semibold text-[#263238]">Architecture Guarantees</span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F5E9] px-2.5 py-0.5 text-xs font-medium text-[#2E7D32]">
+          <div className="rounded-xl border border-[#262B36] bg-[#161920] p-6">
+            <div className="flex items-center justify-between border-b border-[#262B36] pb-4">
+              <span className="text-sm font-semibold text-slate-100">Architecture Guarantees</span>
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-400">
                 <Lock className="h-3 w-3" /> Zero Inbound Ports
               </span>
             </div>
             <dl className="mt-4 grid grid-cols-2 gap-4 text-sm">
-              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
-                <dt className="text-xs text-[#717171]">Metrics Sampling</dt>
-                <dd className="mt-1 font-bold text-[#263238]">15s Local SQLite</dd>
+              <div className="rounded-lg border border-[#262B36] bg-[#0F1115] p-3.5">
+                <dt className="text-xs text-slate-400">Metrics Sampling</dt>
+                <dd className="mt-1 font-bold text-slate-100">15s Local SQLite</dd>
               </div>
-              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
-                <dt className="text-xs text-[#717171]">Critical Incidents</dt>
-                <dd className="mt-1 font-bold text-[#4CAF4F]">Immediate Sync</dd>
+              <div className="rounded-lg border border-[#262B36] bg-[#0F1115] p-3.5">
+                <dt className="text-xs text-slate-400">Critical Incidents</dt>
+                <dd className="mt-1 font-bold text-[#F97316]">Immediate Sync</dd>
               </div>
-              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
-                <dt className="text-xs text-[#717171]">Routine Telemetry</dt>
-                <dd className="mt-1 font-bold text-[#263238]">2h Summaries</dd>
+              <div className="rounded-lg border border-[#262B36] bg-[#0F1115] p-3.5">
+                <dt className="text-xs text-slate-400">Routine Telemetry</dt>
+                <dd className="mt-1 font-bold text-slate-100">2h Summaries</dd>
               </div>
-              <div className="rounded-lg bg-[#F5F7FA] p-3.5">
-                <dt className="text-xs text-[#717171]">Recovery Proof</dt>
-                <dd className="mt-1 font-bold text-[#4CAF4F]">30s Verification</dd>
+              <div className="rounded-lg border border-[#262B36] bg-[#0F1115] p-3.5">
+                <dt className="text-xs text-slate-400">Recovery Proof</dt>
+                <dd className="mt-1 font-bold text-emerald-400">30s Verification</dd>
               </div>
             </dl>
           </div>
         </div>
       </section>
 
-      {/* Capabilities */}
       <section className="py-16">
         <div className="mx-auto max-w-6xl px-6">
           <div className="text-center">
-            <h2 className="text-2xl font-bold text-[#263238] sm:text-3xl">
+            <h2 className="text-2xl font-bold text-slate-100 sm:text-3xl">
               Built for real production hosts
             </h2>
-            <p className="mt-2 text-sm text-[#717171]">
+            <p className="mt-2 text-sm text-slate-400">
               Every component operates deterministically offline and converges cleanly with the cloud.
             </p>
           </div>
@@ -148,13 +145,13 @@ export function LandingPage() {
               return (
                 <div
                   key={cap.title}
-                  className="rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 shadow-xs transition hover:border-[#4CAF4F]/50"
+                  className="rounded-xl border border-[#262B36] bg-[#161920] p-6 transition hover:border-orange-500/40"
                 >
-                  <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#E8F5E9] text-[#4CAF4F]">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-orange-500/15 text-[#F97316]">
                     <Icon className="h-5 w-5" />
                   </div>
-                  <h3 className="mt-4 text-base font-semibold text-[#263238]">{cap.title}</h3>
-                  <p className="mt-2 text-xs leading-relaxed text-[#717171]">{cap.description}</p>
+                  <h3 className="mt-4 text-base font-semibold text-slate-100">{cap.title}</h3>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-400">{cap.description}</p>
                 </div>
               );
             })}
@@ -162,10 +159,9 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* Footer */}
-      <footer className="bg-[#263238] py-8 text-xs text-slate-300">
+      <footer className="border-t border-[#262B36] bg-[#161920] py-8 text-xs text-slate-400">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6">
-          <span className="font-semibold text-white">Argus Sentinel 2.0</span>
+          <span className="font-semibold text-slate-200">Argus Sentinel 2.0</span>
           <span>Local-First Rust Agent · Firebase Control Plane · Human-Approved Recovery</span>
         </div>
       </footer>

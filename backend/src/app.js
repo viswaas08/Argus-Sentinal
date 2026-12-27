@@ -1179,5 +1179,107 @@ export function createArgusApp({
     }
   );
 
+  // 16. Device lifecycle actions: rename/update metadata, re-enroll, enrollment status
+  const updateAgentSchema = z.object({
+    name: z.string().min(1).max(80).optional(),
+    environment: z.enum(['Production', 'Staging', 'Testing', 'Development']).optional(),
+    group: z.string().max(60).optional(),
+    tags: z.array(z.string().min(1).max(32)).max(20).optional(),
+  });
+
+  app.patch(
+    '/api/v1/orgs/:org/agents/:id',
+    requireUser,
+    requireOrgMember,
+    requireRoles(['owner', 'admin']),
+    validateBody(updateAgentSchema),
+    async (req, res) => {
+      const agentRef = db.collection('organizations').doc(req.orgId).collection('agents').doc(req.params.id);
+      const snap = await agentRef.get();
+      if (!snap.exists) return sendError(req, res, 404, 'NOT_FOUND', 'Device not found.');
+      const patch = { ...req.validBody, updatedAt: Timestamp.now() };
+      await agentRef.update(patch);
+      await writeAudit(req.orgId, {
+        actorType: 'user',
+        actorId: req.user.uid,
+        action: 'agent.updated',
+        targetId: req.params.id,
+        details: req.validBody,
+      });
+      return res.json({ ok: true });
+    }
+  );
+
+  app.post(
+    '/api/v1/orgs/:org/agents/:id/re-enroll',
+    requireUser,
+    requireOrgMember,
+    requireRoles(['owner', 'admin']),
+    async (req, res) => {
+      const orgId = req.orgId;
+      const agentId = req.params.id;
+      const agentRef = db.collection('organizations').doc(orgId).collection('agents').doc(agentId);
+      const agentSnap = await agentRef.get();
+      if (!agentSnap.exists) return sendError(req, res, 404, 'NOT_FOUND', 'Device not found.');
+
+      const enrollmentId = `enr_${crypto.randomBytes(8).toString('hex')}`;
+      const rawToken = crypto.randomBytes(24).toString('base64url');
+      const tokenHash = sha256Hex(rawToken);
+      const expiresAtMs = Date.now() + 10 * 60_000;
+      const expiresAt = Timestamp.fromMillis(expiresAtMs);
+
+      await agentRef.update({
+        status: 'pending',
+        boundUid: null,
+        updatedAt: Timestamp.now(),
+      });
+      await db.collection('organizations').doc(orgId).collection('enrollments').doc(enrollmentId).set({
+        enrollmentId,
+        orgId,
+        agentId,
+        tokenHash,
+        status: 'pending',
+        createdAt: Timestamp.now(),
+        expiresAt,
+        createdByUid: req.user.uid,
+      });
+
+      const code = Buffer.from(
+        JSON.stringify({ v: 1, orgId, enrollmentId, token: rawToken }),
+        'utf8'
+      ).toString('base64url');
+
+      await writeAudit(orgId, {
+        actorType: 'user',
+        actorId: req.user.uid,
+        action: 'enrollment.re_issued',
+        targetId: agentId,
+        details: { enrollmentId },
+      });
+      return res.status(201).json({
+        enrollmentId,
+        agentId,
+        code,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+      });
+    }
+  );
+
+  app.get('/api/v1/orgs/:org/enrollments/:id', requireUser, requireOrgMember, async (req, res) => {
+    const snap = await db
+      .collection('organizations')
+      .doc(req.orgId)
+      .collection('enrollments')
+      .doc(req.params.id)
+      .get();
+    if (!snap.exists) return sendError(req, res, 404, 'NOT_FOUND', 'Enrollment not found.');
+    const d = snap.data();
+    return res.json({
+      enrollmentId: snap.id,
+      agentId: d.agentId,
+      status: d.status,
+    });
+  });
+
   return app;
 }

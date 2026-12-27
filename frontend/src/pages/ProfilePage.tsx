@@ -89,14 +89,14 @@ export function ProfilePage() {
         <SectionCard title="Operator Account" subtitle="Authenticated workspace identity">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#E8F5E9] text-[#4CAF4F]">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-orange-500/15 text-[#F97316]">
                 <User className="h-5 w-5" />
               </div>
               <div>
-                <p className="text-sm font-semibold text-[#263238]">
+                <p className="text-sm font-semibold text-slate-100">
                   {profile?.displayName || user?.email || 'Operator'}
                 </p>
-                <p className="text-xs text-[#717171]">
+                <p className="text-xs text-slate-400">
                   Role: {activeWorkspace?.role || 'none'} · Workspace: {activeWorkspace?.org.name || 'None'}
                 </p>
               </div>
@@ -104,7 +104,7 @@ export function ProfilePage() {
             <button
               type="button"
               onClick={() => signOut()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs font-medium text-[#263238] hover:bg-[#F5F7FA]"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#262B36] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1E222B]"
             >
               <LogOut className="h-3.5 w-3.5" /> Sign Out
             </button>
@@ -114,30 +114,30 @@ export function ProfilePage() {
         <SectionCard title="Monitoring & Hybrid Sync Defaults" subtitle="Configurable intervals for Rust background agents">
           <div className="grid grid-cols-3 gap-3 text-xs">
             <label className="block">
-              <span className="text-[#717171]">Sample (sec)</span>
+              <span className="text-slate-400">Sample (sec)</span>
               <input
                 type="number"
                 value={samplingSecs}
                 onChange={(e) => setSamplingSecs(Number(e.target.value))}
-                className="mt-1 w-full rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-[#263238]"
+                className="mt-1 w-full rounded-md border border-[#262B36] bg-[#0F1115] px-2.5 py-1.5 text-slate-100"
               />
             </label>
             <label className="block">
-              <span className="text-[#717171]">Heartbeat (sec)</span>
+              <span className="text-slate-400">Heartbeat (sec)</span>
               <input
                 type="number"
                 value={heartbeatSecs}
                 onChange={(e) => setHeartbeatSecs(Number(e.target.value))}
-                className="mt-1 w-full rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-[#263238]"
+                className="mt-1 w-full rounded-md border border-[#262B36] bg-[#0F1115] px-2.5 py-1.5 text-slate-100"
               />
             </label>
             <label className="block">
-              <span className="text-[#717171]">2h Sync (sec)</span>
+              <span className="text-slate-400">2h Sync (sec)</span>
               <input
                 type="number"
                 value={syncSecs}
                 onChange={(e) => setSyncSecs(Number(e.target.value))}
-                className="mt-1 w-full rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-[#263238]"
+                className="mt-1 w-full rounded-md border border-[#262B36] bg-[#0F1115] px-2.5 py-1.5 text-slate-100"
               />
             </label>
           </div>
@@ -148,56 +148,56 @@ export function ProfilePage() {
         <SectionCard title="Notifications & Advisory AI" subtitle="Email, Telegram, and server-side AdaptationLabs AI proxy">
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block text-xs">
-              <span className="font-medium text-[#717171]">Alert Email Recipients (comma-separated)</span>
+              <span className="font-medium text-slate-400">Alert Email Recipients (comma-separated)</span>
               <input
                 value={emailsRaw}
                 onChange={(e) => setEmailsRaw(e.target.value)}
                 placeholder="ops@company.com, oncall@company.com"
-                className="mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm text-[#263238]"
+                className="mt-1 w-full rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-2 text-sm text-slate-100"
               />
             </label>
             <label className="block text-xs">
-              <span className="font-medium text-[#717171]">Telegram Chat IDs (comma-separated)</span>
+              <span className="font-medium text-slate-400">Telegram Chat IDs (comma-separated)</span>
               <input
                 value={telegramRaw}
                 onChange={(e) => setTelegramRaw(e.target.value)}
                 placeholder="123456789"
-                className="mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm text-[#263238]"
+                className="mt-1 w-full rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-2 text-sm text-slate-100"
               />
             </label>
             <label className="block text-xs sm:col-span-2">
-              <span className="font-medium text-[#717171]">Backend / AI Gateway Base URL</span>
+              <span className="font-medium text-slate-400">Backend / AI Gateway Base URL</span>
               <input
                 value={workerUrl}
                 onChange={(e) => setWorkerUrlState(e.target.value)}
                 placeholder="https://argus-backend.onrender.com"
-                className="mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm text-[#263238]"
+                className="mt-1 w-full rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-2 text-sm text-slate-100"
               />
             </label>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] pt-4">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#263238]">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#262B36] pt-4">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-200">
               <input
                 type="checkbox"
                 checked={aiEnabled}
                 onChange={(e) => setAiEnabled(e.target.checked)}
-                className="accent-[#4CAF4F]"
+                className="accent-[#F97316]"
               />
-              <Sparkles className="h-3.5 w-3.5 text-[#4CAF4F]" /> Enable Advisory AI Root-Cause Explanations
+              <Sparkles className="h-3.5 w-3.5 text-[#F97316]" /> Enable Advisory AI Root-Cause Explanations
             </label>
 
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={handleTestAlert}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs font-semibold text-[#263238] hover:bg-[#F5F7FA]"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#262B36] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-[#1E222B]"
               >
-                <Bell className="h-3.5 w-3.5 text-[#4CAF4F]" /> Send Test Alert
+                <Bell className="h-3.5 w-3.5 text-[#F97316]" /> Send Test Alert
               </button>
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#4CAF4F] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#43A047]"
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#F97316] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#EA580C]"
               >
                 <Save className="h-3.5 w-3.5" /> Save Settings
               </button>
@@ -212,7 +212,7 @@ export function ProfilePage() {
             type="button"
             disabled={resetting}
             onClick={handleClearReset}
-            className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             {resetting ? 'Clearing...' : 'Clear Workspace Logs & Reset'}

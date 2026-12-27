@@ -59,20 +59,20 @@ export function FleetPage() {
         subtitle="Click any machine to inspect hardware metrics, processes, services, logs, and recovery"
       >
         <div className="mb-4 flex flex-wrap gap-3">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#717171]" />
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search machine name, hostname, or ID..."
-              className="w-full rounded-md border border-[#E5E7EB] bg-[#F5F7FA] py-2 pl-9 pr-3 text-sm text-[#263238] focus:border-[#4CAF4F] focus:outline-none"
+              className="w-full rounded-md border border-[#262B36] bg-[#0F1115] py-2 pl-9 pr-3 text-sm text-slate-100 focus:border-[#F97316] focus:outline-none"
             />
           </div>
           <select
             aria-label="Filter machine status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-            className="rounded-md border border-[#E5E7EB] bg-[#FFFFFF] px-3 py-2 text-sm text-[#263238] focus:border-[#4CAF4F] focus:outline-none"
+            className="rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-2 text-sm text-slate-100 focus:border-[#F97316] focus:outline-none"
           >
             <option value="all">All statuses</option>
             <option value="ready">Online (ready)</option>
@@ -90,7 +90,7 @@ export function FleetPage() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-[#E5E7EB] text-xs uppercase text-[#717171]">
+              <thead className="border-b border-[#262B36] text-xs uppercase text-slate-400">
                 <tr>
                   <th className="py-2.5 pr-4">Machine</th>
                   <th className="py-2.5 pr-4">OS</th>
@@ -100,27 +100,27 @@ export function FleetPage() {
                   <th className="py-2.5 text-right">Details</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
+              <tbody className="divide-y divide-[#262B36]">
                 {filtered.map((m) => (
-                  <tr key={String(m.id)} className="hover:bg-[#F5F7FA]">
+                  <tr key={String(m.id)} className="hover:bg-[#1E222B]">
                     <td className="py-3 pr-4">
                       <div className="flex items-center gap-2.5">
-                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#E8F5E9] text-[#4CAF4F]">
+                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-500/15 text-[#F97316]">
                           <Server className="h-4 w-4" />
                         </div>
                         <div>
-                          <p className="font-semibold text-[#263238]">{String(m.name || m.id)}</p>
-                          <p className="text-xs text-[#717171]">{String(m.hostname || m.id)}</p>
+                          <p className="font-semibold text-slate-100">{String(m.name || m.id)}</p>
+                          <p className="text-xs text-slate-400">{String(m.hostname || m.id)}</p>
                         </div>
                       </div>
                     </td>
-                    <td className="py-3 pr-4 text-xs text-[#4D4D4D]">{String(m.osVersion || 'Pending')}</td>
-                    <td className="py-3 pr-4 text-xs text-[#4D4D4D]">v{String(m.agentVersion || '1.0.10')}</td>
-                    <td className="py-3 pr-4 text-xs text-[#4D4D4D]">{String(m.environment || 'Production')}</td>
+                    <td className="py-3 pr-4 text-xs text-slate-300">{String(m.osVersion || 'Pending')}</td>
+                    <td className="py-3 pr-4 text-xs text-slate-300">v{String(m.agentVersion || '1.0.10')}</td>
+                    <td className="py-3 pr-4 text-xs text-slate-300">{String(m.environment || 'Production')}</td>
                     <td className="py-3 pr-4">
                       <StatusIndicator
                         tone={
-                          m.status === 'ready'
+                          m.status === 'ready' || m.status === 'online'
                             ? 'healthy'
                             : m.status === 'offline' || m.status === 'revoked'
                             ? 'critical'
@@ -132,7 +132,7 @@ export function FleetPage() {
                     <td className="py-3 text-right">
                       <Link
                         to={`/app/fleet/${String(m.id)}`}
-                        className="rounded-md bg-[#E8F5E9] px-3 py-1 text-xs font-semibold text-[#2E7D32] hover:bg-[#4CAF4F] hover:text-white"
+                        className="rounded-md bg-orange-500/15 px-3 py-1 text-xs font-semibold text-[#F97316] hover:bg-[#F97316] hover:text-white"
                       >
                         Inspect
                       </Link>

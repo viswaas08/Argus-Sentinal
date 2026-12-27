@@ -74,8 +74,8 @@ export function IncidentsPage() {
             onClick={() => setStatusFilter(f)}
             className={`rounded-md px-3 py-1.5 text-xs font-semibold capitalize ${
               statusFilter === f
-                ? 'bg-[#E8F5E9] text-[#2E7D32]'
-                : 'border border-[#E5E7EB] bg-[#FFFFFF] text-[#717171]'
+                ? 'bg-orange-500/15 text-[#F97316]'
+                : 'border border-[#262B36] bg-[#161920] text-slate-400'
             }`}
           >
             {f}
@@ -103,13 +103,13 @@ export function IncidentsPage() {
                 }}
                 className={`w-full rounded-xl border p-4 text-left transition ${
                   selected?.id === inc.id
-                    ? 'border-[#4CAF4F] bg-[#E8F5E9]/40'
-                    : 'border-[#E5E7EB] bg-[#FFFFFF] hover:bg-[#F5F7FA]'
+                    ? 'border-[#F97316] bg-orange-500/10'
+                    : 'border-[#262B36] bg-[#161920] hover:bg-[#1E222B]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#263238]">
-                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
                     {inc.title || inc.target || inc.id}
                   </span>
                   <StatusIndicator
@@ -117,7 +117,7 @@ export function IncidentsPage() {
                     label={inc.status || 'open'}
                   />
                 </div>
-                <p className="mt-1 text-xs text-[#717171]">
+                <p className="mt-1 text-xs text-slate-400">
                   Host: {inc.agentId || inc.applicationId || '-'} · Severity: {inc.severity || 'P2'}
                 </p>
               </button>

@@ -95,31 +95,31 @@ export function WorkspaceLayout() {
   };
 
   return (
-    <div className="flex min-h-screen bg-[#F5F7FA] text-[#263238]">
+    <div className="flex min-h-screen bg-[#0F1115] text-slate-100">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-[#E5E7EB] bg-[#FFFFFF] lg:flex">
-        <div className="flex items-center gap-2.5 border-b border-[#E5E7EB] px-5 py-4">
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-[#262B36] bg-[#161920] lg:flex">
+        <div className="flex items-center gap-2.5 border-b border-[#262B36] px-5 py-4">
           <ArgusLogo className="h-8 w-8" />
           <div>
-            <span className="text-sm font-bold tracking-tight text-[#263238]">Argus Sentinel</span>
-            <p className="text-[11px] font-medium text-[#4CAF4F]">Fleet Control Plane 2.0</p>
+            <span className="text-sm font-bold tracking-tight text-slate-100">Argus Sentinel</span>
+            <p className="text-[11px] font-medium text-[#F97316]">Fleet Control Plane</p>
           </div>
         </div>
 
         {/* Workspace Switcher */}
-        <div className="border-b border-[#E5E7EB] p-4">
-          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#717171]">
+        <div className="border-b border-[#262B36] p-4">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             <span>Workspace</span>
             <button
               type="button"
               onClick={() => setShowCreateModal(true)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[#4CAF4F] hover:bg-[#E8F5E9]"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[#F97316] hover:bg-orange-500/10"
             >
               <Plus className="h-3 w-3" /> New
             </button>
           </div>
           {loading ? (
-            <div className="mt-2 flex items-center gap-2 text-xs text-[#717171]">
+            <div className="mt-2 flex items-center gap-2 text-xs text-slate-400">
               <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading...
             </div>
           ) : workspaces.length > 0 ? (
@@ -127,7 +127,7 @@ export function WorkspaceLayout() {
               aria-label="Active workspace"
               value={activeWorkspace?.org.id || ''}
               onChange={(e) => switchWorkspace(e.target.value)}
-              className="mt-2 w-full rounded-md border border-[#E5E7EB] bg-[#F5F7FA] px-2.5 py-1.5 text-xs font-medium text-[#263238] focus:border-[#4CAF4F] focus:outline-none"
+              className="mt-2 w-full rounded-md border border-[#262B36] bg-[#0F1115] px-2.5 py-1.5 text-xs font-medium text-slate-100 focus:border-[#F97316] focus:outline-none"
             >
               {workspaces.map((ws) => (
                 <option key={ws.org.id} value={ws.org.id}>
@@ -139,19 +139,19 @@ export function WorkspaceLayout() {
             <button
               type="button"
               onClick={() => setShowCreateModal(true)}
-              className="mt-2 w-full rounded-md bg-[#4CAF4F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#43A047]"
+              className="mt-2 w-full rounded-md bg-[#F97316] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#EA580C]"
             >
               Create Workspace
             </button>
           )}
-          {error && <p className="mt-1.5 text-[11px] text-rose-600">{error}</p>}
+          {error && <p className="mt-1.5 text-[11px] text-rose-400">{error}</p>}
         </div>
 
         {/* Navigation */}
         <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
           {navGroups.map((group) => (
             <div key={group.label}>
-              <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-[#717171]">
+              <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 {group.label}
               </p>
               <div className="mt-1.5 space-y-1">
@@ -167,11 +167,11 @@ export function WorkspaceLayout() {
                       to={item.to}
                       className={`flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition ${
                         active
-                          ? 'bg-[#E8F5E9] text-[#2E7D32]'
-                          : 'text-[#4D4D4D] hover:bg-[#F5F7FA] hover:text-[#263238]'
+                          ? 'bg-orange-500/15 text-[#F97316]'
+                          : 'text-slate-300 hover:bg-[#1E222B] hover:text-slate-100'
                       }`}
                     >
-                      <Icon className={`h-4 w-4 ${active ? 'text-[#4CAF4F]' : 'text-[#717171]'}`} />
+                      <Icon className={`h-4 w-4 ${active ? 'text-[#F97316]' : 'text-slate-400'}`} />
                       {item.label}
                     </Link>
                   );
@@ -182,14 +182,14 @@ export function WorkspaceLayout() {
         </nav>
 
         {/* User Footer */}
-        <div className="border-t border-[#E5E7EB] p-4">
+        <div className="border-t border-[#262B36] p-4">
           <div className="flex items-center gap-2.5">
-            <UserCircle className="h-7 w-7 text-[#717171]" />
+            <UserCircle className="h-7 w-7 text-slate-400" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-semibold text-[#263238]">
+              <p className="truncate text-xs font-semibold text-slate-100">
                 {profile?.displayName || user?.email || 'Operator'}
               </p>
-              <p className="truncate text-[11px] text-[#717171]">
+              <p className="truncate text-[11px] text-slate-400">
                 {activeWorkspace ? activeWorkspace.role : 'No workspace'}
               </p>
             </div>
@@ -197,7 +197,7 @@ export function WorkspaceLayout() {
               type="button"
               title="Sign out"
               onClick={() => signOut()}
-              className="rounded p-1.5 text-[#717171] hover:bg-[#F5F7FA] hover:text-[#263238]"
+              className="rounded p-1.5 text-slate-400 hover:bg-[#1E222B] hover:text-slate-100"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -205,7 +205,7 @@ export function WorkspaceLayout() {
           {isPlatformAdmin && (
             <Link
               to="/developer-admin"
-              className="mt-2 block text-center text-[11px] font-medium text-[#4CAF4F] hover:underline"
+              className="mt-2 block text-center text-[11px] font-medium text-[#F97316] hover:underline"
             >
               Developer Admin Console
             </Link>
@@ -215,23 +215,23 @@ export function WorkspaceLayout() {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-[#E5E7EB] bg-[#FFFFFF] px-4 py-3 lg:hidden">
+        <header className="flex items-center justify-between border-b border-[#262B36] bg-[#161920] px-4 py-3 lg:hidden">
           <div className="flex items-center gap-2">
             <ArgusLogo className="h-7 w-7" />
-            <span className="text-sm font-bold text-[#263238]">Argus Sentinel</span>
+            <span className="text-sm font-bold text-slate-100">Argus Sentinel</span>
           </div>
           <button
             type="button"
             aria-label="Toggle menu"
             onClick={() => setMobileOpen((v) => !v)}
-            className="rounded-md p-2 text-[#4D4D4D] hover:bg-[#F5F7FA]"
+            className="rounded-md p-2 text-slate-300 hover:bg-[#1E222B]"
           >
             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
         </header>
 
         {mobileOpen && (
-          <nav className="border-b border-[#E5E7EB] bg-[#FFFFFF] px-4 py-3 lg:hidden">
+          <nav className="border-b border-[#262B36] bg-[#161920] px-4 py-3 lg:hidden">
             <div className="grid grid-cols-2 gap-1.5">
               {navGroups.flatMap((g) => g.items).map((item) => {
                 const Icon = item.icon;
@@ -240,9 +240,9 @@ export function WorkspaceLayout() {
                     key={item.to}
                     to={item.to}
                     onClick={() => setMobileOpen(false)}
-                    className="flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-[#4D4D4D] hover:bg-[#F5F7FA]"
+                    className="flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-slate-300 hover:bg-[#1E222B]"
                   >
-                    <Icon className="h-4 w-4 text-[#4CAF4F]" />
+                    <Icon className="h-4 w-4 text-[#F97316]" />
                     {item.label}
                   </Link>
                 );

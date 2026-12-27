@@ -101,9 +101,21 @@ fn epoch_secs() -> i64 {
 async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
     let data_dir = default_data_dir();
     let ipc_token = load_or_create_ipc_token(&data_dir);
-    let backend_url = std::env::var("ARGUS_BACKEND_URL").unwrap_or_default();
-    let agent_id = std::env::var("ARGUS_AGENT_ID").unwrap_or_else(|_| "unclaimed".to_string());
+    let persisted = pipe::load_identity(&data_dir);
+    let backend_url = persisted
+        .as_ref()
+        .map(|i| i.backend_url.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| std::env::var("ARGUS_BACKEND_URL").unwrap_or_default());
+    let agent_id = persisted
+        .as_ref()
+        .map(|i| i.agent_id.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            std::env::var("ARGUS_AGENT_ID").unwrap_or_else(|_| "unclaimed".to_string())
+        });
     let sync_cfg = SyncScheduleConfig::default();
+    let ipc_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -113,8 +125,10 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
     #[cfg(target_os = "windows")]
     {
         let pipe_token = ipc_token.clone();
+        let pipe_dir = data_dir.clone();
+        let pipe_ready = std::sync::Arc::clone(&ipc_ready);
         tokio::spawn(async move {
-            if let Err(e) = pipe::run_named_pipe_server(pipe_token).await {
+            if let Err(e) = pipe::run_named_pipe_server(pipe_token, pipe_dir, pipe_ready).await {
                 tracing::error!("named pipe server exited: {e}");
             }
         });
@@ -122,17 +136,26 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
     #[cfg(target_os = "linux")]
     {
         let sock_token = ipc_token.clone();
+        let sock_dir = data_dir.clone();
+        let sock_ready = std::sync::Arc::clone(&ipc_ready);
         tokio::spawn(async move {
-            if let Err(e) =
-                pipe::run_unix_socket_server(argus_shared::UNIX_SOCKET_PATH.to_string(), sock_token)
-                    .await
+            if let Err(e) = pipe::run_unix_socket_server(
+                argus_shared::UNIX_SOCKET_PATH.to_string(),
+                sock_token,
+                sock_dir,
+                sock_ready,
+            )
+            .await
             {
                 tracing::error!("unix socket server exited: {e}");
             }
         });
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    let _ = ipc_token;
+    {
+        let _ = ipc_token;
+        let _ = ipc_ready;
+    }
 
     let mut sample_tick =
         tokio::time::interval(Duration::from_secs(sync_cfg.sampling_interval_secs));
