@@ -306,6 +306,37 @@ where
     Err(last_err)
 }
 
+fn resolve_installed_agent_binary() -> String {
+    if let Ok(qc) = background_cmd("sc.exe")
+        .args(["qc", "ArgusHostAgent"])
+        .output()
+    {
+        if qc.status.success() {
+            let text = String::from_utf8_lossy(&qc.stdout);
+            for line in text.lines() {
+                if let Some(rest) = line.trim().strip_prefix("BINARY_PATH_NAME") {
+                    let val = rest.trim_start_matches([':', ' ']).trim();
+                    if let Some(stripped) = val.strip_prefix('"') {
+                        if let Some(end_q) = stripped.find('"') {
+                            return stripped[..end_q].to_string();
+                        }
+                    } else if let Some(first) = val.split_whitespace().next() {
+                        if !first.is_empty() {
+                            return first.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("argus-agent.exe")))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| r"C:\Program Files\ArgusSentinel\argus-agent.exe".to_string())
+}
+
 #[tauri::command]
 fn check_host_service() -> ServiceStatus {
     #[cfg(target_os = "windows")]
@@ -317,8 +348,8 @@ fn check_host_service() -> ServiceStatus {
             Ok(o) if o.status.success() => {
                 let text = String::from_utf8_lossy(&o.stdout);
                 let running = text.contains("RUNNING");
-                let version =
-                    get_installed_agent_version(r"C:\Program Files\ArgusSentinel\argus-agent.exe");
+                let agent_bin = resolve_installed_agent_binary();
+                let version = get_installed_agent_version(&agent_bin);
                 ServiceStatus {
                     installed: true,
                     running,
@@ -470,11 +501,16 @@ fn install_host_service(app: tauri::AppHandle) -> Result<ServiceStatus, String> 
             .to_string()
         })?;
 
+        let install_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\ArgusSentinel"));
         let result_json = std::env::temp_dir().join(format!("argus-install-{}.json", corr_id));
         let ps_script_args = format!(
-            "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -LocalBinaryPath \"{}\" -CorrelationId \"{}\" -ResultJsonPath \"{}\"",
+            "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -LocalBinaryPath \"{}\" -InstallDir \"{}\" -CorrelationId \"{}\" -ResultJsonPath \"{}\"",
             script.display(),
             binary.display(),
+            install_dir.display(),
             corr_id,
             result_json.display()
         );

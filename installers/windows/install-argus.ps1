@@ -154,6 +154,7 @@ try {
 
   $currentStage = "prepare_directories"
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+  icacls $InstallDir /grant "NT AUTHORITY\LocalService:(OI)(CI)RX" /T /Q | Out-Null
   New-Item -ItemType Directory -Force -Path $programDataDir | Out-Null
   New-Item -ItemType Directory -Force -Path $logDir | Out-Null
   icacls $programDataDir /inheritance:r /grant "NT AUTHORITY\SYSTEM:(OI)(CI)F" /grant "BUILTIN\Administrators:(OI)(CI)F" /grant "NT AUTHORITY\LocalService:(OI)(CI)F" /T /Q | Out-Null
