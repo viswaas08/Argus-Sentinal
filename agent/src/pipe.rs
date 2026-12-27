@@ -410,6 +410,7 @@ async fn process_pipe_connection<S>(
     data_dir: PathBuf,
     ipc_ready: Arc<AtomicBool>,
     caller_is_elevated: bool,
+    windows_pipe_handle: Option<isize>,
 ) -> std::io::Result<()>
 where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
@@ -441,6 +442,14 @@ where
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body).await?;
     frame.extend_from_slice(&body);
+
+    #[cfg(target_os = "windows")]
+    let caller_is_elevated = match windows_pipe_handle {
+        Some(h) => crate::win_ipc::is_pipe_client_elevated(h),
+        None => caller_is_elevated,
+    };
+    #[cfg(not(target_os = "windows"))]
+    let _ = windows_pipe_handle;
 
     let ready_now = ipc_ready.load(Ordering::SeqCst);
     let resp = match decode_frame(&frame) {
@@ -522,15 +531,14 @@ pub async fn run_named_pipe_server_at(
         ipc_ready.store(true, Ordering::SeqCst);
 
         server.connect().await?;
-        let caller_elevated =
-            crate::win_ipc::is_pipe_client_elevated(server.as_raw_handle() as isize);
+        let raw_handle = server.as_raw_handle() as isize;
         let token = expected_auth_token.clone();
         let dir = data_dir.clone();
         let ready = Arc::clone(&ipc_ready);
         tokio::spawn(async move {
             let io_res = tokio::time::timeout(
                 Duration::from_secs(5),
-                process_pipe_connection(server, token, dir, ready, caller_elevated),
+                process_pipe_connection(server, token, dir, ready, false, Some(raw_handle)),
             )
             .await;
             if let Err(e) = io_res {
@@ -564,7 +572,7 @@ pub async fn run_unix_socket_server(
         tokio::spawn(async move {
             let _ = tokio::time::timeout(
                 Duration::from_secs(5),
-                process_pipe_connection(stream, token, dir, ready, caller_elevated),
+                process_pipe_connection(stream, token, dir, ready, caller_elevated, None),
             )
             .await;
         });
@@ -677,5 +685,60 @@ mod tests {
         assert_eq!(parsed["ok"], false);
 
         handle.abort();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn named_pipe_impersonation_checks_elevation_accurately() {
+        use std::io::{Read, Write};
+
+        let pipe = format!(r"\\.\pipe\argus-sentinel-elev-test-{}", std::process::id());
+        let pipe_srv = pipe.clone();
+        let dir = std::env::temp_dir().join(format!("argus_pipe_elev_{}", std::process::id()));
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_srv = Arc::clone(&ready);
+        let handle = tokio::spawn(async move {
+            let _ = run_named_pipe_server_at(pipe_srv, "tok-elev".into(), dir, ready_srv).await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let mut client = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
+        let req = serde_json::json!({
+            "protocolVersion": "1.0",
+            "requestId": "req-elev-1",
+            "correlationId": "corr-elev",
+            "operation": "set_watched_services",
+            "auth_token": "tok-elev",
+            "params": { "services": ["Spooler"] }
+        })
+        .to_string();
+        client
+            .write_all(&(req.len() as u32).to_be_bytes())
+            .unwrap();
+        client.write_all(req.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let mut hdr = [0u8; 4];
+        client.read_exact(&mut hdr).unwrap();
+        let rlen = u32::from_be_bytes(hdr) as usize;
+        let mut body = vec![0u8; rlen];
+        client.read_exact(&mut body).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+        if crate::win_ipc::is_current_process_elevated() {
+            assert_eq!(parsed["ok"], true, "expected elevated pipe client to succeed: {parsed}");
+        } else {
+            assert_eq!(parsed["ok"], false);
+            assert_eq!(parsed["error"]["code"], "ELEVATION_REQUIRED");
+        }
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("argus_pipe_elev_{}", std::process::id())),
+        );
     }
 }
