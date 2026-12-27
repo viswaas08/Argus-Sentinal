@@ -8,8 +8,10 @@ if (getApps().length === 0) {
   const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   if (rawSa && rawSa.trim().startsWith('{')) {
     initializeApp({ credential: cert(JSON.parse(rawSa)) });
+    console.log('Firebase Admin initialized with FIREBASE_SERVICE_ACCOUNT_JSON');
   } else {
-    initializeApp();
+    initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID || 'argus-sentinal' });
+    console.warn('Firebase Admin initialized without FIREBASE_SERVICE_ACCOUNT_JSON; set it on Render for Firestore/Auth admin operations.');
   }
 }
 

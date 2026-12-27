@@ -91,7 +91,18 @@ export function createArgusApp({
       }
       req.user = decoded;
       return next();
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[requireUser] verifyIdToken failed:', msg);
+      if (msg.includes('default credentials') || msg.includes('credential') || msg.includes('metadata')) {
+        return sendError(
+          req,
+          res,
+          503,
+          'BACKEND_NOT_CONFIGURED',
+          'Backend is missing FIREBASE_SERVICE_ACCOUNT_JSON credentials on Render.'
+        );
+      }
       return sendError(req, res, 401, 'INVALID_TOKEN', 'Invalid or revoked Firebase ID token.');
     }
   }
