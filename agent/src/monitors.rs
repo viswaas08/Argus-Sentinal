@@ -44,11 +44,22 @@ pub struct AppHealthResult {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HungAppSnapshot {
+    pub pid: u32,
+    pub process_name: String,
+    pub window_title: String,
+}
+
 pub fn collect_hardware_and_processes(
     top_n_processes: usize,
 ) -> (HardwareSnapshot, Vec<ProcessSnapshot>) {
     let mut sys = System::new_all();
-    sys.refresh_all();
+    // sysinfo requires two CPU refreshes separated by at least ~200ms to compute non-zero CPU%.
+    std::thread::sleep(Duration::from_millis(250));
+    sys.refresh_cpu_usage();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.refresh_memory();
 
     let cpu_percent = sys.global_cpu_usage() as f64;
     let per_core_cpu = sys.cpus().iter().map(|c| c.cpu_usage()).collect();
@@ -83,7 +94,7 @@ pub fn collect_hardware_and_processes(
             (acc_rx + n.total_received(), acc_tx + n.total_transmitted())
         });
 
-    let mut procs: Vec<ProcessSnapshot> = sys
+    let mut all_procs: Vec<ProcessSnapshot> = sys
         .processes()
         .iter()
         .map(|(pid, p)| ProcessSnapshot {
@@ -93,7 +104,26 @@ pub fn collect_hardware_and_processes(
             memory_bytes: p.memory(),
         })
         .collect();
-    procs.sort_by_key(|a| std::cmp::Reverse(a.memory_bytes));
+    // Merge top memory consumers and top CPU consumers so neither is hidden.
+    all_procs.sort_by(|a, b| {
+        b.cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
+    });
+    let mut procs = Vec::with_capacity(top_n_processes);
+    for p in all_procs.iter().take(top_n_processes.div_ceil(2)) {
+        procs.push(p.clone());
+    }
+    all_procs.sort_by_key(|a| std::cmp::Reverse(a.memory_bytes));
+    for p in all_procs {
+        if procs.len() >= top_n_processes {
+            break;
+        }
+        if !procs.iter().any(|existing| existing.pid == p.pid) {
+            procs.push(p);
+        }
+    }
     procs.truncate(top_n_processes);
 
     let hw = HardwareSnapshot {
@@ -180,6 +210,77 @@ pub fn query_watched_services(names: &[String]) -> Vec<ServiceSnapshot> {
         .collect()
 }
 
+#[cfg(target_os = "windows")]
+pub fn detect_hung_windows(procs: &[ProcessSnapshot]) -> Vec<HungAppSnapshot> {
+    use std::collections::HashMap;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
+    };
+
+    struct EnumState<'a> {
+        proc_names: HashMap<u32, &'a str>,
+        hung: Vec<HungAppSnapshot>,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        if !IsHungAppWindow(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        let mut title_buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, &mut title_buf);
+        if len <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+        let state = &mut *(lparam.0 as *mut EnumState<'_>);
+        if !state.hung.iter().any(|h| h.pid == pid && h.window_title == title) {
+            let process_name = state
+                .proc_names
+                .get(&pid)
+                .copied()
+                .unwrap_or("unknown.exe")
+                .to_string();
+            state.hung.push(HungAppSnapshot {
+                pid,
+                process_name,
+                window_title: title,
+            });
+        }
+        BOOL(1)
+    }
+
+    let proc_names = procs
+        .iter()
+        .map(|p| (p.pid, p.name.as_str()))
+        .collect::<HashMap<_, _>>();
+    let mut state = EnumState {
+        proc_names,
+        hung: Vec::new(),
+    };
+    // SAFETY: state lives on stack for the duration of synchronous EnumWindows.
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_cb),
+            LPARAM(&mut state as *mut EnumState<'_> as isize),
+        );
+    }
+    state.hung
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_hung_windows(_procs: &[ProcessSnapshot]) -> Vec<HungAppSnapshot> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +291,6 @@ mod tests {
         assert!(!hw.hostname.is_empty());
         assert!(hw.total_memory_bytes > 0);
         assert!(procs.len() <= 5);
+        let _hung = detect_hung_windows(&procs);
     }
 }

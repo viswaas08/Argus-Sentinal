@@ -1,4 +1,6 @@
-use crate::monitors::{AppHealthResult, HardwareSnapshot, ServiceSnapshot};
+use crate::monitors::{
+    AppHealthResult, HardwareSnapshot, HungAppSnapshot, ProcessSnapshot, ServiceSnapshot,
+};
 use crate::storage::LocalIncidentRecord;
 use serde::{Deserialize, Serialize};
 
@@ -186,6 +188,100 @@ pub fn evaluate_local_intelligence(
         detected_incidents: detected,
         resolved_fingerprints: resolved,
         requires_cloud_investigation: needs_cloud,
+    }
+}
+
+pub fn evaluate_process_and_hung_apps(
+    agent_id: &str,
+    procs: &[ProcessSnapshot],
+    hung_apps: &[HungAppSnapshot],
+    total_memory_bytes: u64,
+    now_secs: i64,
+) -> Vec<LocalIncidentRecord> {
+    let mut detected = Vec::new();
+    let mem_threshold = (total_memory_bytes / 5).max(2 * 1024 * 1024 * 1024);
+
+    for p in procs {
+        if p.cpu_percent >= 75.0 {
+            detected.push(LocalIncidentRecord {
+                fingerprint: format!("{agent_id}::high_cpu_process::{}", p.name),
+                incident_type: "high_cpu_process".into(),
+                target: p.name.clone(),
+                severity: if p.cpu_percent >= 92.0 { "P1" } else { "P2" }.into(),
+                status: "open".into(),
+                first_seen_at: now_secs,
+                last_seen_at: now_secs,
+                event_count: 1,
+                evidence_json: serde_json::json!({
+                    "pid": p.pid,
+                    "process": p.name,
+                    "cpuPercent": p.cpu_percent,
+                    "memoryBytes": p.memory_bytes,
+                })
+                .to_string(),
+            });
+        }
+        if p.memory_bytes >= mem_threshold {
+            detected.push(LocalIncidentRecord {
+                fingerprint: format!("{agent_id}::high_memory_process::{}", p.name),
+                incident_type: "high_memory_process".into(),
+                target: p.name.clone(),
+                severity: "P2".into(),
+                status: "open".into(),
+                first_seen_at: now_secs,
+                last_seen_at: now_secs,
+                event_count: 1,
+                evidence_json: serde_json::json!({
+                    "pid": p.pid,
+                    "process": p.name,
+                    "memoryBytes": p.memory_bytes,
+                    "cpuPercent": p.cpu_percent,
+                })
+                .to_string(),
+            });
+        }
+    }
+
+    for h in hung_apps {
+        detected.push(LocalIncidentRecord {
+            fingerprint: format!("{agent_id}::app_not_responding::{}", h.process_name),
+            incident_type: "app_not_responding".into(),
+            target: format!("{} ({})", h.process_name, h.window_title),
+            severity: "P2".into(),
+            status: "open".into(),
+            first_seen_at: now_secs,
+            last_seen_at: now_secs,
+            event_count: 1,
+            evidence_json: serde_json::json!({
+                "pid": h.pid,
+                "process": h.process_name,
+                "windowTitle": h.window_title,
+            })
+            .to_string(),
+        });
+    }
+
+    detected
+}
+
+pub fn automated_resolution_note(incident_type: &str, target: &str) -> String {
+    match incident_type {
+        "app_not_responding" => format!(
+            "UI thread for '{target}' stopped responding to Windows messages. Inspect synchronous I/O or restart the app/service if hung >60s."
+        ),
+        "high_cpu_process" => format!(
+            "Process '{target}' exceeded 75% CPU. Check thread contention or runaway background jobs; restart the owning service if sustained."
+        ),
+        "high_memory_process" => format!(
+            "Process '{target}' exceeded memory threshold (>=20% RAM or >=2 GiB). Watch for memory leak growth and schedule a controlled restart."
+        ),
+        "service_stopped" => format!(
+            "Watched service '{target}' stopped. Check Windows Event Log dependencies and approve a verified restart from the cloud dashboard."
+        ),
+        "disk_full" => format!(
+            "Volume '{target}' exceeded 90% capacity. Clear temporary files or rotate large logs."
+        ),
+        _ => format!("Review telemetry and recent logs for '{target}' before approving recovery."),
     }
 }
 

@@ -3,6 +3,7 @@ import { Shield, Server, KeyRound, Puzzle, Activity, Settings } from 'lucide-rea
 import { SetupWizardPage } from './pages/SetupWizardPage';
 import { RegistrationPage, type RegisteredMachineInfo } from './pages/RegistrationPage';
 import { IntegrationCenterPage } from './pages/IntegrationCenterPage';
+import { LiveTelemetryPage } from './pages/LiveTelemetryPage';
 import { UpdatesLifecyclePage } from './pages/UpdatesLifecyclePage';
 import { DiagnosticsLogsPage } from './pages/DiagnosticsLogsPage';
 import type { ServiceStatus, SystemInfo } from './services/tauriBridge';
@@ -28,7 +29,7 @@ export function App() {
     { id: 'setup', label: '1. Setup & Service', icon: Server },
     { id: 'registration', label: '2. Machine Registration', icon: KeyRound, locked: !serviceVerified },
     { id: 'integrations', label: '3. Integration Center', icon: Puzzle, locked: !machineRegistered },
-    { id: 'services', label: 'Services & Docker', icon: Activity, locked: !serviceVerified },
+    { id: 'services', label: 'Live Telemetry & Apps', icon: Activity, locked: !serviceVerified },
     { id: 'diagnostics', label: 'Diagnostics & Security', icon: Shield },
     { id: 'updates', label: 'Updates & Lifecycle', icon: Settings },
   ];
@@ -92,17 +93,7 @@ export function App() {
           <RegistrationPage systemInfo={systemInfo} onRegistered={(info) => setMachine(info)} />
         )}
         {section === 'integrations' && machine && <IntegrationCenterPage machine={machine} />}
-        {section === 'services' && (
-          <div className="max-w-3xl space-y-3 rounded-lg border border-[#262B36] bg-[#161920] p-6">
-            <h2 className="text-2xl font-bold text-slate-100">Services &amp; Docker Monitoring</h2>
-            <p className="text-sm text-slate-400">
-              OS: {systemInfo?.os || 'unknown'} • IPC Endpoint:{' '}
-              <code className="rounded bg-[#0F1115] px-1.5 py-0.5 text-slate-200">
-                {serviceStatus?.ipcEndpoint || '\\\\.\\pipe\\argus-sentinel-agent'}
-              </code>
-            </p>
-          </div>
-        )}
+        {section === 'services' && <LiveTelemetryPage />}
         {section === 'diagnostics' && <DiagnosticsLogsPage serviceStatus={serviceStatus} />}
         {section === 'updates' && <UpdatesLifecyclePage serviceStatus={serviceStatus} />}
       </main>

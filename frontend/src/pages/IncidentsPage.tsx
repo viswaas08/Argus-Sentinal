@@ -147,6 +147,21 @@ export function IncidentsPage() {
                     <p className="whitespace-pre-wrap text-xs leading-relaxed text-[#4D4D4D]">
                       {aiExplanation}
                     </p>
+                  ) : (selected as unknown as { aiNote?: { summary?: string; rootCause?: string; recommendedAction?: string } }).aiNote ? (
+                    <div className="space-y-1.5 text-xs leading-relaxed text-[#4D4D4D]">
+                      <p>
+                        <strong>Summary:</strong>{' '}
+                        {(selected as unknown as { aiNote: { summary?: string } }).aiNote.summary}
+                      </p>
+                      <p>
+                        <strong>Root Cause:</strong>{' '}
+                        {(selected as unknown as { aiNote: { rootCause?: string } }).aiNote.rootCause}
+                      </p>
+                      <p>
+                        <strong>Recommended Action:</strong>{' '}
+                        {(selected as unknown as { aiNote: { recommendedAction?: string } }).aiNote.recommendedAction}
+                      </p>
+                    </div>
                   ) : (
                     <p className="text-xs text-[#717171]">
                       Click Explain Incident to request an advisory root-cause summary from the backend AI service.

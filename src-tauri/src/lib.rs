@@ -61,6 +61,12 @@ const ALLOWED_IPC_OPS: &[&str] = &[
     "disconnect_integration",
     "claim_enrollment",
     "get_agent_diagnostics",
+    "get_live_telemetry",
+    "discover_services",
+    "set_watched_services",
+    "run_checks",
+    "get_diagnostics",
+    "unenroll",
     "check_updates",
     "request_safe_service_restart",
 ];

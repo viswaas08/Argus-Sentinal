@@ -21,8 +21,12 @@ mod win_trust;
 
 use argus_shared::{RemoteCommand, TelemetryReading};
 use executor::{execute_restart_command, WindowsScController};
-use intelligence::{default_capabilities, evaluate_local_intelligence};
-use monitors::{check_tcp_endpoint, collect_hardware_and_processes, query_watched_services};
+use intelligence::{
+    default_capabilities, evaluate_local_intelligence, evaluate_process_and_hung_apps,
+};
+use monitors::{
+    check_tcp_endpoint, collect_hardware_and_processes, detect_hung_windows, query_watched_services,
+};
 use queue::AgentStore;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -113,21 +117,12 @@ fn epoch_secs() -> i64 {
 async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) {
     let data_dir = default_data_dir();
     let ipc_token = load_or_create_ipc_token(&data_dir);
-    let persisted = pipe::load_identity(&data_dir);
-    let backend_url = persisted
-        .as_ref()
-        .map(|i| i.backend_url.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| std::env::var("ARGUS_BACKEND_URL").unwrap_or_default());
-    let agent_id = persisted
-        .as_ref()
-        .map(|i| i.agent_id.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            std::env::var("ARGUS_AGENT_ID").unwrap_or_else(|_| "unclaimed".to_string())
-        });
     let sync_cfg = SyncScheduleConfig::default();
     let ipc_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut inventory_sent = false;
+    let mut last_procs: Vec<monitors::ProcessSnapshot> = Vec::new();
+    let mut last_hung: Vec<monitors::HungAppSnapshot> = Vec::new();
+    let mut last_svcs: Vec<monitors::ServiceSnapshot> = Vec::new();
 
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -171,8 +166,7 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
 
     let mut sample_tick =
         tokio::time::interval(Duration::from_secs(sync_cfg.sampling_interval_secs));
-    let mut heartbeat_tick =
-        tokio::time::interval(Duration::from_secs(sync_cfg.heartbeat_interval_secs));
+    let mut heartbeat_tick = tokio::time::interval(Duration::from_secs(30));
     let mut summary_tick =
         tokio::time::interval(Duration::from_secs(sync_cfg.telemetry_sync_interval_secs));
     let mut prev_mem: Option<f64> = None;
@@ -206,8 +200,24 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                 }
             }
             _ = sample_tick.tick() => {
+                let persisted = pipe::load_identity(&data_dir);
+                let agent_id = persisted
+                    .as_ref()
+                    .map(|i| i.agent_id.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| std::env::var("ARGUS_AGENT_ID").unwrap_or_else(|_| "unclaimed".to_string()));
+                let watched_services = persisted
+                    .as_ref()
+                    .map(|i| i.watched_services.clone())
+                    .unwrap_or_default();
+
                 let (hw, procs) = collect_hardware_and_processes(15);
-                let svcs = query_watched_services(&[]);
+                let hung_apps = detect_hung_windows(&procs);
+                let svcs = query_watched_services(&watched_services);
+                last_procs = procs.clone();
+                last_hung = hung_apps.clone();
+                last_svcs = svcs.clone();
+
                 let now = epoch_secs();
                 let sample_id = format!("smp-{now}");
                 let reading = TelemetryReading {
@@ -216,13 +226,23 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                     cpu: hw.cpu_percent,
                     memory: hw.memory_percent,
                     disks: hw.disks.clone(),
-                    services: vec![],
+                    services: svcs
+                        .iter()
+                        .map(|s| argus_shared::ServiceReading {
+                            name: s.name.clone(),
+                            state: s.state.clone(),
+                        })
+                        .collect(),
                 };
                 if let Ok(store) = AgentStore::open(&data_dir.join("queue.db"), 500) {
                     let _ = store.enqueue_metric(&reading);
                 }
                 if let Ok(local_db) = LocalDatabase::open(&data_dir.join("argus_local.db"), 2000, 5000) {
-                    let payload = serde_json::json!({ "hw": hw, "processes": procs }).to_string();
+                    let payload = serde_json::json!({
+                        "hw": hw,
+                        "processes": procs,
+                        "hungApps": hung_apps,
+                    }).to_string();
                     let _ = local_db.record_telemetry_sample(&sample_id, hw.cpu_percent, hw.memory_percent, &payload, now);
 
                     let app_checks = if let Ok(addr) = std::env::var("ARGUS_LOCAL_TCP_PROBE") {
@@ -230,7 +250,14 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                     } else {
                         Vec::new()
                     };
-                    let assessment = evaluate_local_intelligence(&agent_id, &hw, &svcs, &app_checks, prev_mem, now);
+                    let mut assessment = evaluate_local_intelligence(&agent_id, &hw, &svcs, &app_checks, prev_mem, now);
+                    assessment.detected_incidents.extend(evaluate_process_and_hung_apps(
+                        &agent_id,
+                        &procs,
+                        &hung_apps,
+                        hw.total_memory_bytes,
+                        now,
+                    ));
                     for inc in &assessment.detected_incidents {
                         if local_db.upsert_incident(inc).unwrap_or(false) {
                             let ev_id = format!("inc-{}-{}", inc.fingerprint, now);
@@ -244,6 +271,12 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                 prev_mem = Some(hw.memory_percent);
             }
             _ = summary_tick.tick() => {
+                let persisted = pipe::load_identity(&data_dir);
+                let backend_url = persisted
+                    .as_ref()
+                    .map(|i| i.backend_url.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| std::env::var("ARGUS_BACKEND_URL").unwrap_or_default());
                 if backend_url.is_empty() {
                     continue;
                 }
@@ -263,6 +296,17 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                     .await;
             }
             _ = heartbeat_tick.tick() => {
+                let persisted = pipe::load_identity(&data_dir);
+                let backend_url = persisted
+                    .as_ref()
+                    .map(|i| i.backend_url.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| std::env::var("ARGUS_BACKEND_URL").unwrap_or_default());
+                let agent_id = persisted
+                    .as_ref()
+                    .map(|i| i.agent_id.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| std::env::var("ARGUS_AGENT_ID").unwrap_or_else(|_| "unclaimed".to_string()));
                 if backend_url.is_empty() {
                     continue;
                 }
@@ -273,10 +317,36 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                     continue;
                 };
 
+                let (hw, _) = collect_hardware_and_processes(1);
+                if !inventory_sent {
+                    if let Ok(inv_resp) = client
+                        .post(format!("{backend_url}/api/v1/agent/inventory"))
+                        .bearer_auth(&token)
+                        .json(&serde_json::json!({
+                            "hostname": hw.hostname,
+                            "osName": hw.os_name,
+                            "osVersion": hw.os_version,
+                            "arch": hw.arch,
+                            "cpuCores": hw.per_core_cpu.len().max(1),
+                            "totalMemoryBytes": hw.total_memory_bytes,
+                        }))
+                        .send()
+                        .await
+                    {
+                        if inv_resp.status().is_success() {
+                            inventory_sent = true;
+                        }
+                    }
+                }
+
                 let _ = client
                     .post(format!("{backend_url}/api/v1/agent/heartbeat"))
                     .bearer_auth(&token)
-                    .json(&serde_json::json!({ "agentVersion": env!("CARGO_PKG_VERSION") }))
+                    .json(&serde_json::json!({
+                        "hostname": hw.hostname,
+                        "osVersion": hw.os_version,
+                        "agentVersion": env!("CARGO_PKG_VERSION"),
+                    }))
                     .send()
                     .await;
 
@@ -311,7 +381,23 @@ async fn run_agent_runtime(mut shutdown_rx: tokio::sync::watch::Receiver<bool>) 
                     if let Ok(batch) = store.peek_batch(20) {
                         if !batch.is_empty() {
                             let seqs: Vec<i64> = batch.iter().map(|(s, _)| *s).collect();
-                            let readings: Vec<TelemetryReading> = batch.into_iter().map(|(_, r)| r).collect();
+                            let readings: Vec<serde_json::Value> = batch
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, (_, r))| {
+                                    let is_last = idx + 1 == seqs.len();
+                                    serde_json::json!({
+                                        "id": r.id,
+                                        "at": r.at,
+                                        "cpu": r.cpu,
+                                        "memory": r.memory,
+                                        "disks": r.disks,
+                                        "services": if r.services.is_empty() { serde_json::json!(last_svcs) } else { serde_json::json!(r.services) },
+                                        "topProcesses": if is_last { serde_json::json!(last_procs) } else { serde_json::json!([]) },
+                                        "hungApps": if is_last { serde_json::json!(last_hung) } else { serde_json::json!([]) },
+                                    })
+                                })
+                                .collect();
                             if let Ok(resp) = client
                                 .post(format!("{backend_url}/api/v1/agent/telemetry"))
                                 .bearer_auth(&token)

@@ -43,6 +43,7 @@ pub enum PipeOperation {
     RunChecks,
     GetDiagnostics,
     GetAgentDiagnostics,
+    GetLiveTelemetry,
     CheckUpdates,
     RequestSafeServiceRestart,
     DisconnectIntegration,

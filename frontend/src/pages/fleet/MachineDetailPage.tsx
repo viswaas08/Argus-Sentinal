@@ -208,23 +208,83 @@ export function MachineDetailPage() {
       )}
 
       {tab === 'performance' && (
-        <SectionCard title="Recent Telemetry Readings" subtitle="Synced host CPU, memory, and disk utilization">
-          {metrics.length === 0 ? (
-            <EmptyState title="No telemetry yet" description="Metrics appear once the Rust agent completes its first sync." />
-          ) : (
-            <div className="space-y-2 text-xs">
-              {metrics.map((m) => (
-                <div key={String(m.id)} className="flex items-center justify-between rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-2">
-                  <span className="font-mono text-slate-200">{String(m.id)}</span>
-                  <span className="text-slate-400">
-                    CPU: <strong className="text-slate-100">{Number(m.cpu || 0).toFixed(1)}%</strong> · RAM:{' '}
-                    <strong className="text-slate-100">{Number(m.memory || 0).toFixed(1)}%</strong>
-                  </span>
-                </div>
-              ))}
-            </div>
+        <div className="space-y-4">
+          {Boolean(agent?.latestTelemetry) && (
+            <SectionCard title="Live Snapshot" subtitle="Most recent CPU, RAM, high-resource processes, and not-responding apps">
+              {(() => {
+                const lt = agent?.latestTelemetry as {
+                  cpu?: number;
+                  memory?: number;
+                  topProcesses?: Array<{ pid?: number; name?: string; cpu_percent?: number; memory_bytes?: number }>;
+                  hungApps?: Array<{ pid?: number; process_name?: string; window_title?: string }>;
+                };
+                const procs = lt?.topProcesses || [];
+                const hung = lt?.hungApps || [];
+                return (
+                  <div className="space-y-4">
+                    <div className="grid gap-3 sm:grid-cols-4">
+                      <InfoBox label="CPU Usage" value={`${Number(lt?.cpu || 0).toFixed(1)}%`} />
+                      <InfoBox label="Memory Usage" value={`${Number(lt?.memory || 0).toFixed(1)}%`} />
+                      <InfoBox label="Tracked Processes" value={String(procs.length)} />
+                      <InfoBox label="Not Responding Apps" value={String(hung.length)} />
+                    </div>
+                    {hung.length > 0 && (
+                      <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
+                        <p className="font-semibold">Not Responding Apps:</p>
+                        {hung.map((h, i) => (
+                          <p key={i}>{h.window_title} ({h.process_name}, PID {h.pid})</p>
+                        ))}
+                      </div>
+                    )}
+                    {procs.length > 0 && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-[#262B36] text-slate-400">
+                            <tr>
+                              <th className="py-1.5 pr-3">Process</th>
+                              <th className="py-1.5 pr-3">PID</th>
+                              <th className="py-1.5 pr-3">CPU %</th>
+                              <th className="py-1.5">RAM</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#262B36]">
+                            {procs.map((p, i) => (
+                              <tr key={`${p.pid ?? i}`}>
+                                <td className="py-1.5 pr-3 font-medium text-slate-100">{String(p.name || 'unknown')}</td>
+                                <td className="py-1.5 pr-3 font-mono text-slate-400">{String(p.pid || '-')}</td>
+                                <td className="py-1.5 pr-3 text-slate-200">{Number(p.cpu_percent || 0).toFixed(1)}%</td>
+                                <td className="py-1.5 text-slate-200">
+                                  {((Number(p.memory_bytes || 0)) / (1024 * 1024)).toFixed(1)} MB
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </SectionCard>
           )}
-        </SectionCard>
+          <SectionCard title="Recent Telemetry Readings" subtitle="Synced host CPU, memory, and disk utilization">
+            {metrics.length === 0 ? (
+              <EmptyState title="No telemetry yet" description="Metrics appear once the Rust agent completes its first sync." />
+            ) : (
+              <div className="space-y-2 text-xs">
+                {metrics.map((m) => (
+                  <div key={String(m.id)} className="flex items-center justify-between rounded-md border border-[#262B36] bg-[#0F1115] px-3 py-2">
+                    <span className="font-mono text-slate-200">{String(m.id)}</span>
+                    <span className="text-slate-400">
+                      CPU: <strong className="text-slate-100">{Number(m.cpu || 0).toFixed(1)}%</strong> · RAM:{' '}
+                      <strong className="text-slate-100">{Number(m.memory || 0).toFixed(1)}%</strong>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </SectionCard>
+        </div>
       )}
 
       {tab === 'services' && (

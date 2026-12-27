@@ -26,6 +26,95 @@ export function deterministicIncidentId(agentId, type, target) {
   return `inc_${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 20)}`;
 }
 
+function deterministicAutoNote(type, target, evidence) {
+  const rules = {
+    app_not_responding: {
+      summary: `Application '${target}' stopped pumping Windows UI messages (Not Responding).`,
+      rootCause: 'Main UI thread blocked on synchronous I/O, deadlock, or resource starvation.',
+      recommendedAction: 'Inspect process CPU/memory & threads, capture a diagnostic bundle, or restart the application/service if hung beyond 60s.',
+    },
+    high_cpu_process: {
+      summary: `Process '${target}' sustained high CPU utilization.`,
+      rootCause: 'Runaway compute loop, thread contention, or unthrottled background job.',
+      recommendedAction: 'Review process threads and recent workload spikes; throttle or restart the associated service if saturation persists.',
+    },
+    high_memory_process: {
+      summary: `Process '${target}' consumed excessive physical memory.`,
+      rootCause: 'Unbounded cache growth, large in-memory buffer, or memory leak.',
+      recommendedAction: 'Monitor RSS growth trend and schedule a controlled service restart during maintenance if memory keeps climbing.',
+    },
+    service_stopped: {
+      summary: `Watched service '${target}' transitioned to a stopped/inactive state.`,
+      rootCause: 'Service crash, dependency failure, or manual/external stop event.',
+      recommendedAction: 'Review Windows Event Log / service dependencies and approve a verified service restart in Incidents.',
+    },
+    disk_full: {
+      summary: `Disk volume '${target}' exceeded 90% capacity.`,
+      rootCause: 'Log accumulation, temporary files, or unrotated data.',
+      recommendedAction: 'Inspect large directories/logs on the volume and clear stale artifacts.',
+    },
+  };
+  const fallback = {
+    summary: `Incident '${type}' detected on '${target}'.`,
+    rootCause: `Threshold or health check violation observed (${String(evidence || '').slice(0, 180)}).`,
+    recommendedAction: 'Inspect machine telemetry, recent logs, and service status before approving any recovery action.',
+  };
+  return rules[type] || fallback;
+}
+
+async function generateAutoIncidentNote(aiFetch, type, target, evidence) {
+  const base = deterministicAutoNote(type, target, evidence);
+  const apiKey = (process.env.ADAPTION_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ...base, provider: 'deterministic', generatedAt: new Date().toISOString() };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await aiFetch(`${BASE_URL}/chat/completions`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        temperature: 0.2,
+        max_tokens: 220,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are Argus Sentinel AI. Advisory only. Reply with 2 concise sentences: likely root cause and safe next step. Never suggest raw shell commands.',
+          },
+          {
+            role: 'user',
+            content: `Type: ${type}\nTarget: ${target}\nEvidence: ${String(evidence || '').slice(0, 400)}`,
+          },
+        ],
+      }),
+    });
+    clearTimeout(timer);
+    if (resp.ok) {
+      const data = await resp.json();
+      const text = String(data?.choices?.[0]?.message?.content || '').trim();
+      if (text) {
+        return {
+          summary: text,
+          rootCause: base.rootCause,
+          recommendedAction: base.recommendedAction,
+          provider: MODEL,
+          generatedAt: new Date().toISOString(),
+        };
+      }
+    }
+  } catch {
+    // Fall back cleanly to deterministic advisory note
+  }
+  return { ...base, provider: 'deterministic', generatedAt: new Date().toISOString() };
+}
+
 export function createArgusApp({
   db,
   auth,
@@ -133,8 +222,47 @@ export function createArgusApp({
     if (!header.startsWith('Bearer ')) {
       return sendError(req, res, 401, 'UNAUTHORIZED', 'Missing agent Bearer ID token.');
     }
+    const rawToken = header.slice(7).trim();
+    if (rawToken.startsWith('agm_')) {
+      try {
+        const rest = rawToken.slice(4);
+        const parts = rest.split('.');
+        if (parts.length !== 3) {
+          return sendError(req, res, 401, 'INVALID_AGENT_TOKEN', 'Malformed machine token.');
+        }
+        const orgId = Buffer.from(parts[0], 'base64url').toString('utf8');
+        const agentId = parts[1];
+        if (!orgId || !agentId) {
+          return sendError(req, res, 401, 'INVALID_AGENT_TOKEN', 'Invalid machine token.');
+        }
+        const agentRef = db.collection('organizations').doc(orgId).collection('agents').doc(agentId);
+        const agentSnap = await agentRef.get();
+        if (!agentSnap.exists || agentSnap.data()?.status === 'revoked') {
+          return sendError(req, res, 403, 'AGENT_REVOKED', 'This machine has been revoked by an administrator.');
+        }
+        const expectedHash = String(agentSnap.data()?.agentTokenHash || '');
+        const actualHash = sha256Hex(rawToken);
+        if (
+          !expectedHash ||
+          expectedHash.length !== actualHash.length ||
+          !crypto.timingSafeEqual(Buffer.from(expectedHash), Buffer.from(actualHash))
+        ) {
+          return sendError(req, res, 401, 'INVALID_AGENT_TOKEN', 'Invalid or revoked machine token.');
+        }
+        req.agent = {
+          uid: `agent_${orgId}_${agentId}`,
+          orgId,
+          agentId,
+          doc: agentSnap.data(),
+          ref: agentRef,
+        };
+        return next();
+      } catch {
+        return sendError(req, res, 401, 'INVALID_AGENT_TOKEN', 'Invalid or revoked machine token.');
+      }
+    }
     try {
-      const decoded = await auth.verifyIdToken(header.slice(7).trim(), true);
+      const decoded = await auth.verifyIdToken(rawToken, true);
       if (decoded.agent !== true || !decoded.orgId || !decoded.agentId) {
         return sendError(req, res, 403, 'FORBIDDEN', 'Valid agent claims required.');
       }
@@ -344,6 +472,15 @@ export function createArgusApp({
       orgId,
       agentId: claimedAgentId,
     });
+    const agentToken = `agm_${Buffer.from(orgId, 'utf8').toString('base64url')}.${claimedAgentId}.${crypto
+      .randomBytes(24)
+      .toString('hex')}`;
+    await db
+      .collection('organizations')
+      .doc(orgId)
+      .collection('agents')
+      .doc(claimedAgentId)
+      .update({ agentTokenHash: sha256Hex(agentToken) });
 
     await writeAudit(orgId, {
       actorType: 'agent',
@@ -353,7 +490,7 @@ export function createArgusApp({
       details: { enrollmentId, hostname: req.validBody.hostname || '' },
     });
 
-    return res.json({ customToken, orgId, agentId: claimedAgentId });
+    return res.json({ customToken, agentToken, orgId, agentId: claimedAgentId });
   });
 
   // 3. Agent heartbeat
@@ -441,6 +578,8 @@ export function createArgusApp({
               })
             )
             .default([]),
+          topProcesses: z.array(z.record(z.any())).max(30).default([]),
+          hungApps: z.array(z.record(z.any())).max(30).default([]),
         })
       )
       .min(1)
@@ -461,6 +600,8 @@ export function createArgusApp({
         memory: r.memory,
         disks: r.disks,
         services: r.services,
+        topProcesses: r.topProcesses || [],
+        hungApps: r.hungApps || [],
         expireAt,
       });
 
@@ -581,7 +722,19 @@ export function createArgusApp({
       }
     }
 
-    await req.agent.ref.update({ lastSeenAt: Timestamp.now(), status: 'ready' });
+    const latestReading = req.validBody.readings[req.validBody.readings.length - 1];
+    await req.agent.ref.update({
+      lastSeenAt: Timestamp.now(),
+      status: 'ready',
+      latestTelemetry: {
+        at: Timestamp.now(),
+        cpu: latestReading.cpu,
+        memory: latestReading.memory,
+        disks: latestReading.disks || [],
+        topProcesses: latestReading.topProcesses || [],
+        hungApps: latestReading.hungApps || [],
+      },
+    });
     return res.json({ ok: true, accepted: req.validBody.readings.length });
   });
 
@@ -1095,6 +1248,8 @@ export function createArgusApp({
       const incRef = db.collection('organizations').doc(orgId).collection('incidents').doc(incId);
       const snap = await incRef.get();
       if (!snap.exists || snap.data()?.status === 'resolved') {
+        const evidenceStr = parsed.evidence_json || ev.payload_json;
+        const aiNote = await generateAutoIncidentNote(aiFetch, incType, target, evidenceStr);
         await incRef.set({
           agentId,
           type: incType,
@@ -1103,9 +1258,12 @@ export function createArgusApp({
           severity: String(parsed.severity || 'P2'),
           openedAt: Timestamp.now(),
           lastSeenAt: Timestamp.now(),
-          evidence: [parsed.evidence_json || ev.payload_json],
+          evidence: [evidenceStr],
+          aiNote,
         });
         await onAlert({ orgId, agentId, incidentId: incId, event: 'opened', target });
+      } else {
+        await incRef.update({ lastSeenAt: Timestamp.now() });
       }
       await db
         .collection('organizations')

@@ -184,6 +184,60 @@ pub fn handle_pipe_request(
                 "watchedServices": svcs,
             })
         }
+        PipeOperation::GetLiveTelemetry => {
+            let (hw, procs) = crate::monitors::collect_hardware_and_processes(15);
+            let hung_apps = crate::monitors::detect_hung_windows(&procs);
+            let id = load_identity(data_dir);
+            let agent_id = id
+                .as_ref()
+                .map(|i| i.agent_id.clone())
+                .unwrap_or_else(|| "local-host".to_string());
+            let svcs = id
+                .as_ref()
+                .map(|i| query_watched_services(&i.watched_services))
+                .unwrap_or_default();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let mut assessment = crate::intelligence::evaluate_local_intelligence(
+                &agent_id, &hw, &svcs, &[], None, now,
+            );
+            let proc_incidents = crate::intelligence::evaluate_process_and_hung_apps(
+                &agent_id,
+                &procs,
+                &hung_apps,
+                hw.total_memory_bytes,
+                now,
+            );
+            assessment.detected_incidents.extend(proc_incidents);
+            let local_incidents: Vec<serde_json::Value> = assessment
+                .detected_incidents
+                .iter()
+                .map(|inc| {
+                    serde_json::json!({
+                        "fingerprint": inc.fingerprint,
+                        "incidentType": inc.incident_type,
+                        "target": inc.target,
+                        "severity": inc.severity,
+                        "status": inc.status,
+                        "evidence": inc.evidence_json,
+                        "automatedResolution": crate::intelligence::automated_resolution_note(
+                            &inc.incident_type,
+                            &inc.target
+                        ),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "enrolled": id.is_some(),
+                "hardware": hw,
+                "topProcesses": procs,
+                "hungApps": hung_apps,
+                "watchedServices": svcs,
+                "localIncidents": local_incidents,
+            })
+        }
         PipeOperation::GetDiagnostics | PipeOperation::GetAgentDiagnostics => {
             let queue_len = AgentStore::open(&data_dir.join("queue.db"), 500)
                 .and_then(|s| s.queue_len())
@@ -371,12 +425,13 @@ fn claim_enrollment_blocking(
         })?
         .to_string();
     let custom_token = body
-        .get("customToken")
+        .get("agentToken")
+        .or_else(|| body.get("customToken"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| {
             (
                 "INVALID_RESPONSE".to_string(),
-                "Backend response missing customToken".to_string(),
+                "Backend response missing agentToken/customToken".to_string(),
             )
         })?;
 
